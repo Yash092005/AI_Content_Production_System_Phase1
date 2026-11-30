@@ -15,51 +15,156 @@ def _has(text, *words):
 
 
 def heuristic_predict(request, mode="New Content"):
-    """Deterministic keyword prediction. Used with no API key, on provider errors, or STRATEGY_PREDICT=heuristic."""
+    """Context-aware deterministic prediction. Never requires an API call."""
     t = str(request or "").lower()
     notes = []
-    landing = next((k for k in ("landing page", "product page", "service page") if k in t), None)
-    if _has(t, "homepage", "home page"):
+
+    def has(*words):
+        return _has(t, *words)
+
+    # 1. Content type
+    is_about = has("about us", "about our company", "our company", "company profile",
+                   "who we are", "our story")
+    is_homepage = has("homepage", "home page", "main website page")
+    is_cta = has("landing page", "product page", "service page", "sales page",
+                 "signup page", "sign up page", "call to action", "cta page")
+    is_blog = has("blog", "blog post", "article", "guide", "tutorial", "comparison article",
+                  "case study", "thought leadership")
+
+    if is_homepage:
         ctype = "Homepage"
-    elif _has(t, "cta", "call to action", "landing page", "product page", "service page", "sign up", "signup"):
+    elif is_cta:
         ctype = "CTA Page"
-        if landing:
-            notes.append(f"{landing.title()} is not supported yet; using CTA Page.")
+    elif is_about:
+        # Closest currently supported type for company/about pages.
+        ctype = "Homepage"
+        notes.append(
+            "About/company page mapped to Homepage because the current schema has no dedicated About Us type.")
+    elif is_blog:
+        ctype = "Blog"
     elif mode == "Revamp":
-        ctype = "CTA Page" if _has(t, "darshan", "book", "booking", "service") else "Homepage"
+        ctype = "CTA Page" if has(
+            "booking", "book now", "buy now", "purchase", "get a quote") else "Homepage"
+        notes.append(
+            "Revamp content type inferred from the request; existing page content is not yet considered.")
     else:
         ctype = "Blog"
-    audience = "First-time visitor"
-    if _has(t, "existing customer", "existing customers", "our customers", "returning", "current customers"):
+
+    # 2. Market
+    b2b_signals = (
+        "b2b", "enterprise", "businesses", "business clients", "saas",
+        "companies", "corporate", "organizations", "procurement",
+        "employees", "teams", "enterprise clients"
+    )
+    b2c_signals = (
+        "b2c", "consumers", "individual customers", "personal use",
+        "retail customers", "families", "students", "homeowners"
+    )
+    if has(*b2b_signals):
+        market = "B2B"
+    elif has(*b2c_signals):
+        market = "B2C"
+    else:
+        market = "B2C"
+
+    # 3. Audience
+    if has("existing customer", "existing customers", "current customer",
+           "current customers", "returning customer", "returning customers",
+           "loyal customers", "retain customers"):
         audience = "Existing customer"
-    elif _has(t, "decision maker", "decision makers", "cto", "ceo", "manager", "managers", "buyers", "procurement"):
+    elif has("decision maker", "decision makers", "cto", "ceo", "cfo",
+             "procurement", "business owner", "business owners",
+             "senior management", "executives", "management team"):
         audience = "Decision maker"
-    market = "B2B" if _has(t, "b2b", "enterprise", "businesses", "business", "saas", "companies", "teams") else "B2C"
-    intent = {"Blog": "Informational", "Homepage": "Navigational", "CTA Page": "Transactional"}[ctype]
-    if _has(t, "compare", "comparison", "vs", "versus", "best", "alternatives", "pricing"):
+    else:
+        audience = "First-time visitor"
+
+    # 4. Intent
+    comparison = has("compare", "comparison", "versus", "alternatives",
+                     "vs", "best options", "which is better", "pros and cons")
+    purchase = has("buy", "purchase", "order now", "checkout", "book now",
+                   "booking", "subscribe", "sign up", "signup", "register now",
+                   "get a quote", "request a demo", "enroll", "enrol")
+    lead = has("generate leads", "lead generation", "capture leads",
+               "request a demo", "get a quote", "contact sales")
+    problem = has("how to", "solve", "solution", "problem", "fix",
+                  "struggling", "overcome", "avoid", "pain point")
+    awareness = has("brand awareness", "build awareness", "introduce our brand",
+                    "brand introduction", "brand story", "raise awareness")
+    trust = has("build trust", "credibility", "reputation", "why choose us",
+                "customer testimonials", "client testimonials", "case study",
+                "case studies")
+    outcome = has("grow", "growth", "improve", "improvement",
+                  "transform", "transformation", "achieve",
+                  "success", "better", "upgrade", "scale")
+
+    if purchase:
+        intent = "Transactional"
+    elif comparison or lead or has("pricing", "price comparison", "reviews", "review"):
         intent = "Commercial"
-    problem = _has(t, "how to", "fix", "solve", "problem", "avoid", "overcome", "struggling")
-    stage = {"Blog": "Awareness", "Homepage": "Awareness", "CTA Page": "Decision"}[ctype]
+    elif ctype == "Homepage" and not (is_about or awareness or trust):
+        intent = "Navigational"
+    elif ctype == "CTA Page":
+        intent = "Commercial"
+    else:
+        intent = "Informational"
+
+    # 5. Relationship stage
     if audience == "Existing customer":
         stage = "Existing Customer"
-    elif intent == "Commercial" or _has(t, "compare", "consider"):
+    elif purchase:
+        stage = "Decision"
+    elif comparison or lead or intent == "Commercial":
         stage = "Consideration"
-    objective = {"Blog": "Educate", "Homepage": "Build awareness", "CTA Page": "Drive conversion"}[ctype]
-    if _has(t, "leads", "lead generation"):
-        objective = "Generate leads"
-    elif _has(t, "trust", "credibility"):
-        objective = "Build trust"
-    if landing:  # commercial pages: the visitor is still evaluating (matches the Content Development brief)
-        intent, stage, objective = "Commercial", "Consideration", "Generate leads"
-    if problem:
-        jtbd = "I want to solve a particular problem"
-    elif landing:
-        jtbd = "I want to evaluate the solution"
     else:
-        jtbd = {"Informational": "I want to understand this topic", "Commercial": "I want to compare options",
-                "Transactional": "I want to take the next step", "Navigational": "I want to find the right place on this site"}[intent]
-    out = normalize({"content_type": ctype, "market_type": market, "audience": audience, "relationship_stage": stage,
-                     "user_intent": intent, "jtbd": jtbd, "objective": objective})
+        stage = "Awareness"
+
+    # 6. Objective
+    if purchase:
+        objective = "Drive conversion"
+    elif lead:
+        objective = "Generate leads"
+    elif trust or is_about:
+        objective = "Build trust"
+    elif awareness or ctype == "Homepage":
+        objective = "Build awareness"
+    elif ctype == "CTA Page":
+        objective = "Generate leads"
+    elif has("encourage action", "take action", "donate",
+             "volunteer", "download now", "start today"):
+        objective = "Encourage action"
+    else:
+        objective = "Educate"
+
+    # 7. Jobs To Be Done
+    if purchase:
+        jtbd = "I want to complete a purchase or take the next step"
+    elif lead:
+        jtbd = "I want to evaluate the solution and contact the provider"
+    elif comparison:
+        jtbd = "I want to compare available options and choose the best one"
+    elif problem:
+        jtbd = "I want to understand and solve a particular problem"
+    elif trust or is_about:
+        jtbd = "I want to understand the company and decide whether to trust it"
+    elif awareness:
+        jtbd = "I want to discover and understand this brand"
+    elif ctype == "Homepage" and outcome:
+        jtbd = "I want to understand how this company can help me grow and improve"
+    elif ctype == "Homepage":
+        jtbd = "I want to understand what this company offers"
+    else:
+        jtbd = "I want to understand this topic"
+
+    out = normalize({
+        "content_type": ctype,
+        "market_type": market,
+        "audience": audience,
+        "relationship_stage": stage,
+        "user_intent": intent,
+        "jtbd": jtbd,
+        "objective": objective,
+    })
     out["notes"] = notes + out["notes"]
     return out
 
@@ -95,8 +200,10 @@ def _extract_json(text):
 
 def _ai_predict(request, mode, client):
     prompt = _prompt(request, mode)
-    cache_on = runtime.get_bool("system.pipeline_cache", "PIPELINE_CACHE", True)
-    cached = Path(runtime.get("system.cache_dir", "CACHE_DIR", ".cache")) / f"strategy_{hashlib.sha256(prompt.encode()).hexdigest()[:24]}.txt"
+    cache_on = runtime.get_bool(
+        "system.pipeline_cache", "PIPELINE_CACHE", True)
+    cached = Path(runtime.get("system.cache_dir", "CACHE_DIR", ".cache")) / \
+        f"strategy_{hashlib.sha256(prompt.encode()).hexdigest()[:24]}.txt"
     if cache_on and cached.exists():
         raw = cached.read_text(encoding="utf-8")
     else:
@@ -127,14 +234,17 @@ def predict_fields(request, mode="New Content", client=None):
 
     'ai' (default) is heuristic-first: the model is asked only when the request is ambiguous. 'always_ai' asks every time
     (the previous behaviour). 'heuristic' never asks."""
-    setting = str(runtime.get("generation.strategy_predict", "STRATEGY_PREDICT", "ai")).strip().lower()
-    want_ai = setting == "always_ai" or (setting not in ("heuristic", "always_ai") and not heuristic_confident(request, mode))
+    setting = str(runtime.get("generation.strategy_predict",
+                  "STRATEGY_PREDICT", "ai")).strip().lower()
+    want_ai = setting == "always_ai" or (setting not in (
+        "heuristic", "always_ai") and not heuristic_confident(request, mode))
     if want_ai and client is not None and getattr(client, "live", False):
         try:
             return _ai_predict(request, mode, client), "ai"
         except Exception as e:  # provider limits, bad JSON, anything: never block the pipeline
             fields = heuristic_predict(request, mode)
-            fields["notes"].append(f"AI prediction failed ({str(e)[:120]}); used keyword prediction.")
+            fields["notes"].append(
+                f"AI prediction failed ({str(e)[:120]}); used keyword prediction.")
             return fields, "heuristic"
     return heuristic_predict(request, mode), "heuristic"
 
@@ -144,7 +254,8 @@ def finalize(fields, source, framework=None, framework_source="router"):
     s = {k: fields[k] for k in OPTIONS}
     s["jtbd"] = fields["jtbd"]
     routed = route(s)
-    enabled = runtime.get("generation.enabled_frameworks", None, FRAMEWORK_CODES) or FRAMEWORK_CODES
+    enabled = runtime.get("generation.enabled_frameworks",
+                          None, FRAMEWORK_CODES) or FRAMEWORK_CODES
     default_fw = runtime.get("generation.default_framework", None, "Auto")
     if framework in FRAMEWORK_CODES and framework_source == "user":
         s.update(framework=framework, framework_source="user", rule="user_override",
@@ -152,9 +263,10 @@ def finalize(fields, source, framework=None, framework_source="router"):
     elif default_fw in FRAMEWORK_CODES and default_fw in enabled:
         s.update(framework=default_fw, framework_source="router", rule="configured_default",
                  framework_reason=f"{default_fw} is the default framework in the system configuration. "
-                                  f"The router would have chosen {routed['framework']}: {routed['reason']}")
+                 f"The router would have chosen {routed['framework']}: {routed['reason']}")
     elif routed["framework"] not in enabled:
-        fw = next((f for f in FRAMEWORK_CODES if f in enabled), routed["framework"])
+        fw = next((f for f in FRAMEWORK_CODES if f in enabled),
+                  routed["framework"])
         s.update(framework=fw, framework_source="router", rule="enabled_fallback",
                  framework_reason=f"{routed['framework']} is switched off in the system configuration, so {fw} is used. {routed['reason']}")
     else:

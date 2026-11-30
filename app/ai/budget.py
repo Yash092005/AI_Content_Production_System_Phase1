@@ -56,14 +56,20 @@ class Policy:
 
 def policy():
     p = Policy(target=_f(runtime.get("budget.target_headroom", "BUDGET_TARGET_HEADROOM", 0.25), 0.25),
-               floor=_f(runtime.get("budget.floor_headroom", "BUDGET_FLOOR_HEADROOM", 0.20), 0.20),
-               ceiling=_f(runtime.get("budget.hard_ceiling", "BUDGET_HARD_CEILING", 0.80), 0.80),
-               tool_provisional=_i(runtime.get("budget.tool_overhead_provisional", None, 1000), 1000),
-               max_wait=_f(runtime.get("budget.max_wait_seconds", None, 75), 75.0),
-               tokens_per_word=_f(runtime.get("budget.tokens_per_word", None, 2.0), 2.0),
+               floor=_f(runtime.get("budget.floor_headroom",
+                        "BUDGET_FLOOR_HEADROOM", 0.20), 0.20),
+               ceiling=_f(runtime.get("budget.hard_ceiling",
+                          "BUDGET_HARD_CEILING", 0.80), 0.80),
+               tool_provisional=_i(runtime.get(
+                   "budget.tool_overhead_provisional", None, 1000), 1000),
+               max_wait=_f(runtime.get(
+                   "budget.max_wait_seconds", None, 75), 75.0),
+               tokens_per_word=_f(runtime.get(
+                   "budget.tokens_per_word", None, 2.0), 2.0),
                gemini_min_output=min(_i(runtime.get("budget.gemini_min_output_tokens", None, 8192), 8192), GEMINI_MODEL_MAX_OUTPUT))
     p.ceiling = min(max(p.ceiling, 0.5), 0.95)
-    p.floor = max(min(p.floor, 0.5), round(1.0 - p.ceiling, 4))   # the ceiling is a floor on headroom too
+    # the ceiling is a floor on headroom too
+    p.floor = max(min(p.floor, 0.5), round(1.0 - p.ceiling, 4))
     p.target = max(p.target, p.floor)
     return p
 
@@ -91,39 +97,72 @@ def gemini_entries():
 
 
 def limits_for(provider, model, group=None, tracker=None):
-    """Limits for ONE quota group of ONE model. Gemini: the configured entry for (model, group), else (model, '*'), else the
-    strictest known entry as an assumption (budget.unknown_limits = 'conservative'), else unknown (learned from errors)."""
+    """Limits for ONE quota group of ONE model."""
     tracker = tracker or TRACKER
     group = group or f"{provider}:{UNVERIFIED}"
+
     if provider == "groq":
-        lim = Limits(context=_i(runtime.get("budget.groq_context", None, 131072), 131072),
-                     tpm=_i(runtime.get("provider.groq_tpm", "GROQ_TPM", 8000), 8000),
-                     tpd=_i(runtime.get("budget.groq_tpd", None, 200000), 200000),
-                     rpm=_i(runtime.get("budget.groq_rpm", None, 30), 30),
-                     rpd=_i(runtime.get("budget.groq_rpd", None, 1000), 1000), source="official (free plan)")
+        lim = Limits(
+            context=_i(runtime.get(
+                "budget.groq_context", None, 131072), 131072),
+            tpm=_i(runtime.get("provider.groq_tpm", "GROQ_TPM", 8000), 8000),
+            tpd=_i(runtime.get("budget.groq_tpd", None, 200000), 200000),
+            rpm=_i(runtime.get("budget.groq_rpm", None, 30), 30),
+            rpd=_i(runtime.get("budget.groq_rpd", None, 1000), 1000),
+            source="official (free plan)",
+        )
+
+    elif provider == "nvidia":
+        lim = Limits(
+            context=_i(runtime.get(
+                "budget.nvidia_context", None, 131072), 131072),
+            tpm=_i(runtime.get("provider.nvidia_tpm", "NVIDIA_TPM", 4000), 4000),
+            source="configured (NVIDIA)",
+        )
+
     else:
-        lim = Limits(context=_i(runtime.get("budget.gemini_context", None, 1048576), 1048576))
+        lim = Limits(
+            context=_i(runtime.get(
+                "budget.gemini_context", None, 1048576), 1048576)
+        )
         entries, mine, name = gemini_entries(), None, _norm_model(model)
+
         for want in (_group_name(group), "*"):
-            hit = [e for e in entries if _norm_model(e["model"]) == name and str(e.get("group", UNVERIFIED)).strip() == want]
+            hit = [
+                e for e in entries
+                if _norm_model(e["model"]) == name
+                and str(e.get("group", UNVERIFIED)).strip() == want
+            ]
             if hit:
                 mine = hit[0]
                 break
+
         if mine:
-            lim.rpm, lim.tpm, lim.rpd = _i(mine.get("rpm"), 0), _i(mine.get("tpm"), 0), _i(mine.get("rpd"), 0)
+            lim.rpm, lim.tpm, lim.rpd = (
+                _i(mine.get("rpm"), 0),
+                _i(mine.get("tpm"), 0),
+                _i(mine.get("rpd"), 0),
+            )
             lim.source = str(mine.get("source") or "configured")
+
         elif str(runtime.get("budget.unknown_limits", None, "conservative")).lower() == "conservative" and entries:
             def strictest(key):
-                vals = [_i(e.get(key), 0) for e in entries if _i(e.get(key), 0)]
+                vals = [_i(e.get(key), 0)
+                        for e in entries if _i(e.get(key), 0)]
                 return min(vals) if vals else 0
-            lim.rpm, lim.tpm, lim.rpd = strictest("rpm"), strictest("tpm"), strictest("rpd")
+
+            lim.rpm, lim.tpm, lim.rpd = strictest(
+                "rpm"), strictest("tpm"), strictest("rpd")
             lim.source = "assumed (not verified for this model/project: strictest known limit)"
+
     learned = tracker.learned(provider, model, group)
+
     for field_name in ("rpm", "rpd"):
         seen = learned.get(field_name)
         if seen:
             cur = getattr(lim, field_name)
             setattr(lim, field_name, min(cur, seen) if cur else seen)
+
     return lim
 
 
@@ -134,7 +173,8 @@ class Tracker:
     def __init__(self, clock=time.time):
         self.clock = clock
         self._lock = threading.Lock()
-        self._rows = {}       # (provider, group, model) -> deque of [ts, tokens, id]
+        # (provider, group, model) -> deque of [ts, tokens, id]
+        self._rows = {}
         self._seq = 0
         self._hdr = {}
         self._learned = {}
@@ -160,12 +200,13 @@ class Tracker:
         """Count a request the moment it is sent (so parallel sessions see it); settle() corrects it to real usage."""
         with self._lock:
             self._seq += 1
-            self._dq(self._k(provider, model, group)).append([self.clock(), int(tokens), self._seq, False])
+            self._dq(self._k(provider, model, group)).append(
+                [self.clock(), int(tokens), self._seq, False])
             return self._seq
 
     def settle(self, provider, model, rid, tokens, group=None, failed=False):
-        """Correct a reservation to real usage. failed=True: the provider refused it (still counted for pacing, but never as
-        evidence of how many requests the quota allows)."""
+        """Correct a reservation to real usage. Failed requests remain counted for pacing,
+        but are excluded from learned request quota ceilings."""
         with self._lock:
             for row in self._dq(self._k(provider, model, group)):
                 if row[2] == rid:
@@ -198,7 +239,8 @@ class Tracker:
         """Seconds until (tokens used in the window + extra) <= allowed. 0 = now; None = never within one window."""
         with self._lock:
             now = self.clock()
-            rows = sorted(r for r in self._dq(self._k(provider, model, group)) if r[0] >= now - window)
+            rows = sorted(r for r in self._dq(
+                self._k(provider, model, group)) if r[0] >= now - window)
             used = sum(r[1] for r in rows)
             if extra_tokens > allowed_tokens:
                 return None
@@ -214,7 +256,8 @@ class Tracker:
         """Seconds until at most `allowed_count` requests remain in the window. 0 = now; None = impossible."""
         with self._lock:
             now = self.clock()
-            rows = sorted(r for r in self._dq(self._k(provider, model, group)) if r[0] >= now - window)
+            rows = sorted(r for r in self._dq(
+                self._k(provider, model, group)) if r[0] >= now - window)
             if allowed_count < 0:
                 return None
             excess = len(rows) - allowed_count
@@ -227,7 +270,8 @@ class Tracker:
         if remaining_tokens is None:
             return
         with self._lock:
-            self._hdr[self._k(provider, model, group)] = (self.clock(), int(remaining_tokens), float(reset_seconds or 60.0))
+            self._hdr[self._k(provider, model, group)] = (
+                self.clock(), int(remaining_tokens), float(reset_seconds or 60.0))
 
     def used_from_headers(self, provider, model, limit, group=None):
         """Tokens already used in the current window according to the provider's own counter (None when stale)."""
@@ -242,20 +286,17 @@ class Tracker:
 
     # ---- learned ceilings ---------------------------------------------------------------------------------------
     def note_limit_hit(self, provider, model, kind, group=None, unit="requests"):
-        """A REQUEST limit error happened: the requests this group had completed in that window are, at most, its ceiling.
-
-        Three rules keep this from ever locking a provider out (the earlier version did, permanently, after one 429):
-          * only request limits teach a request ceiling (unit='requests'); a token limit (TPM/TPD) or an unclear one does not;
-          * the refused request itself is not counted, and with no completed request in the window nothing is learned
-            (the quota was used elsewhere: another app or instance, or before a restart);
-          * a learned ceiling expires: per-minute after budget.learned_rpm_minutes (10), per-day at the daily reset."""
+        """Learn only temporary request-based quota ceilings from completed requests."""
         if unit != "requests" or kind not in ("rpm", "daily"):
             return
         key = self._k(provider, model, group)
         with self._lock:
             seconds, name = (60.0, "rpm") if kind == "rpm" else (DAY, "rpd")
             cutoff = self.clock() - seconds
-            n = sum(1 for r in self._dq(key) if r[0] >= cutoff and not (len(r) > 3 and r[3]))
+            n = sum(
+                1 for r in self._dq(key)
+                if r[0] >= cutoff and not (len(r) > 3 and r[3])
+            )
             if n < 1:
                 return
             if name == "rpm":
@@ -269,7 +310,6 @@ class Tracker:
             cur[name] = (value, self.clock() + ttl)
 
     def learned(self, provider, model, group=None):
-        """{'rpm': n, 'rpd': n} for ceilings learned from limit errors that have not expired yet."""
         with self._lock:
             now = self.clock()
             raw = self._learned.get(self._k(provider, model, group), {})
@@ -300,7 +340,8 @@ def out_cap_for(stage, target_words=None, provider=None, usage=None):
     else:
         base = BASE_OUT_CAP.get(stage, 1500)
         if stage in ("research", "research_blueprint", "blueprint") and target_words:
-            base = int(base * (0.7 + 0.3 * target_words / DEFAULT_WORDS))     # a longer piece needs more evidence claims
+            # a longer piece needs more evidence claims
+            base = int(base * (0.7 + 0.3 * target_words / DEFAULT_WORDS))
     seen = usage.completion_p90(provider, stage) if provider else None
     if seen:   # measured: 1.5 x the 90th percentile, kept within half..double of the default
         base = int(min(max(seen * 1.5, base * 0.5), base * 2))
@@ -329,7 +370,8 @@ class Plan:
     headroom: dict = field(default_factory=dict)
     min_headroom: float = 1.0
     binding: str = ""
-    wait_s: float = 0.0          # >0: only a per-minute window is short and waiting this long would fix it
+    # >0: only a per-minute window is short and waiting this long would fix it
+    wait_s: float = 0.0
     group: str = ""
     limits_source: str = ""
 
@@ -348,7 +390,8 @@ def plan(provider, model, stage, system, prompt, out_cap=None, search=False, tar
     group = group or f"{provider}:{UNVERIFIED}"
     lim = limits or limits_for(provider, model, group, tracker)
     n_in = est_input_tokens(system, prompt, provider, usage)
-    cap = out_cap if out_cap is not None else out_cap_for(stage, target_words, provider, usage)
+    cap = out_cap if out_cap is not None else out_cap_for(
+        stage, target_words, provider, usage)
     tool = tool_reserve(provider, stage, search, usage)
     total = n_in + cap + tool
     head = {}
@@ -359,24 +402,33 @@ def plan(provider, model, stage, system, prompt, out_cap=None, search=False, tar
                    tracker.used_from_headers(provider, model, lim.tpm, group=group) or 0)
         head["tpm"] = 1.0 - (used + total) / lim.tpm
     if lim.tpd:
-        head["tpd"] = 1.0 - (tracker.tokens_today(provider, model, group=group) + total) / lim.tpd
+        head["tpd"] = 1.0 - (tracker.tokens_today(provider,
+                             model, group=group) + total) / lim.tpd
     if lim.rpm:
-        head["rpm"] = 1.0 - (tracker.requests_last(provider, model, group=group) + 1) / lim.rpm
+        head["rpm"] = 1.0 - (tracker.requests_last(provider,
+                             model, group=group) + 1) / lim.rpm
     if lim.rpd:
-        head["rpd"] = 1.0 - (tracker.requests_today(provider, model, group=group) + 1) / lim.rpd
+        head["rpd"] = 1.0 - (tracker.requests_today(provider,
+                             model, group=group) + 1) / lim.rpd
     binding = min(head, key=head.get) if head else ""
     worst = head[binding] if head else 1.0
-    p = Plan(provider, model, stage, n_in, cap, tool, total, head, worst, binding, group=group, limits_source=lim.source)
-    others_ok = lambda skip: all(v >= pol.target for k, v in head.items() if k not in skip)
+    p = Plan(provider, model, stage, n_in, cap, tool, total, head,
+             worst, binding, group=group, limits_source=lim.source)
+
+    def others_ok(skip): return all(v >= pol.target for k,
+                                    v in head.items() if k not in skip)
     if binding in ("tpm", "rpm") and others_ok(("tpm", "rpm")):
         waits = []
         if "tpm" in head and head["tpm"] < pol.target:
             allowed = int(lim.tpm * (1 - pol.target)) - total
-            w = tracker.seconds_until(provider, model, 0, allowed, group=group) if allowed > 0 else None
+            w = tracker.seconds_until(
+                provider, model, 0, allowed, group=group) if allowed > 0 else None
             waits.append(w)
         if "rpm" in head and head["rpm"] < pol.target:
-            allowed_n = int(math.floor(lim.rpm * (1 - pol.target))) - 1       # requests allowed to remain in the window
-            waits.append(tracker.seconds_until_requests(provider, model, allowed_n, group=group))
+            # requests allowed to remain in the window
+            allowed_n = int(math.floor(lim.rpm * (1 - pol.target))) - 1
+            waits.append(tracker.seconds_until_requests(
+                provider, model, allowed_n, group=group))
         if waits and all(w is not None for w in waits):
             wait = max(waits)
             if wait <= pol.max_wait:

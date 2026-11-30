@@ -43,50 +43,93 @@ class Base(unittest.TestCase):
         return O.run_pipeline(request, mode, clients=self.stubs() if "clients" not in kw else kw.pop("clients"), **kw)
 
 
+class FictionDetection(Base):
+    def test_fiction_detector_handles_english_and_hinglish(self):
+        cases = {
+            "Write a fictional short story about two friends.": True,
+            "Ek imaginary kahani likho do doston ke baare mein.": True,
+            "Ek kalpanik kahani likho.": True,
+            "Ek kahani likho.": True,
+            "Create a fairy tale about a magical kingdom.": True,
+            "Write a story based on real historical events.": False,
+            "Write a factual article about Pune.": False,
+            "Write a historically accurate fictional story.": False,
+        }
+
+        for prompt, expected in cases.items():
+            with self.subTest(prompt=prompt):
+                self.assertEqual(
+                    O._is_explicit_fiction_request(prompt),
+                    expected,
+                )
+
+    def test_fictional_request_skips_external_research(self):
+        self.run_new("Write a fictional short story about two friends.")
+
+        research_calls = [
+            call
+            for client in (self.g, self.q)
+            for call in client.calls
+            if "research" in call["stage"].lower()
+        ]
+
+        self.assertEqual(research_calls, [])
+
+
 class Routing(Base):
     def test_research_goes_to_groq_search_and_everything_else_to_gemini(self):
         r = self.run_new()
         self.assertEqual(r["status"], "COMPLETE")
         self.assertEqual([c["stage"] for c in self.q.calls], ["research"])
-        self.assertEqual([c["stage"] for c in self.g.calls], ["blueprint", "generate", "qa"])
+        self.assertEqual([c["stage"] for c in self.g.calls],
+                         ["blueprint", "generate", "qa"])
 
     def test_no_strategy_call_for_an_explicit_request_and_call_count_stays_low(self):
         self.run_new()
-        self.assertEqual(len(self.g.of("strategy")) + len(self.q.of("strategy")), 0)
+        self.assertEqual(len(self.g.of("strategy")) +
+                         len(self.q.of("strategy")), 0)
         self.assertLessEqual(len(self.g.calls) + len(self.q.calls), 5)
 
     def test_an_ambiguous_request_spends_exactly_one_strategy_call(self):
         self.run_new("Kashi Vishwanath")
-        self.assertEqual(len(self.g.of("strategy")) + len(self.q.of("strategy")), 1)
+        self.assertEqual(len(self.g.of("strategy")) +
+                         len(self.q.of("strategy")), 1)
 
     def test_every_groq_request_keeps_the_required_headroom(self):
         self.run_new()
         for c in self.q.calls:
-            total = self.q.est(c) + c["opts"]["max_tokens"] + 1000          # + provisional search overhead
+            # + provisional search overhead
+            total = self.q.est(c) + c["opts"]["max_tokens"] + 1000
             self.assertLessEqual(total, 8000 * 0.75, c["stage"])
 
     def test_groq_gets_the_narrow_excerpt_and_gemini_the_stage_excerpt(self):
         self.run_new()
         self.assertLess(len(self.q.calls[0]["system"]), FULL_RULES * 0.35)
-        self.assertIn("excerpts below are the binding rules for this stage", self.q.calls[0]["system"])
+        self.assertIn(
+            "excerpts below are the binding rules for this stage", self.q.calls[0]["system"])
         self.assertLess(len(self.g.of("generate")[0]["system"]), FULL_RULES)
 
     def test_scoping_off_sends_the_full_documents_everywhere(self):
         with mock.patch.dict(os.environ, {"RULES_SCOPING": "off"}):
             self.run_new()
-        self.assertEqual(self.g.of("generate")[0]["system"], L.build_system_prompt(L.load_rules()))
+        self.assertEqual(self.g.of("generate")[
+                         0]["system"], L.build_system_prompt(L.load_rules()))
 
     def test_groq_only_scoping_leaves_gemini_on_the_full_documents(self):
         with mock.patch.dict(os.environ, {"RULES_SCOPING": "groq"}):
             self.run_new()
-        self.assertEqual(self.g.of("generate")[0]["system"], L.build_system_prompt(L.load_rules()))
-        self.assertLess(len(self.q.of("research")[0]["system"]), FULL_RULES * 0.35)
+        self.assertEqual(self.g.of("generate")[
+                         0]["system"], L.build_system_prompt(L.load_rules()))
+        self.assertLess(
+            len(self.q.of("research")[0]["system"]), FULL_RULES * 0.35)
 
     def test_single_provider_clients_keep_the_previous_flow(self):
         g = H.Stub("gemini", "model-a")
-        clients = {k: g for k in ("gemini", "reasoning", "context", "research", "generation", "qa")}
+        clients = {k: g for k in (
+            "gemini", "reasoning", "context", "research", "generation", "qa")}
         O.run_pipeline(REQUEST, "New Content", clients=clients)
-        self.assertEqual([c["stage"] for c in g.calls], ["research_blueprint", "generate", "qa"])
+        self.assertEqual([c["stage"] for c in g.calls], [
+                         "research_blueprint", "generate", "qa"])
 
 
 class GroundingCapability(Base):
@@ -101,7 +144,38 @@ class GroundingCapability(Base):
 
     def test_unconfirmed_grounding_is_never_assumed(self):
         self.run_new()
-        self.assertTrue(all(c["opts"].get("grounded") is not True for c in self.g.calls))
+        self.assertTrue(all(c["opts"].get("grounded")
+                        is not True for c in self.g.calls))
+
+
+class EvidenceExpansion(Base):
+    def test_failed_evidence_expansion_is_recorded_and_continues_restricted(self):
+        g = H.Stub(
+            "gemini",
+            "model-a",
+            script={
+                "research_blueprint": [
+                    H.blueprint_json(n=2),
+                    RuntimeError("evidence expansion unavailable"),
+                ]
+            },
+        )
+        clients = {
+            k: g
+            for k in ("gemini", "reasoning", "context", "research", "generation", "qa")
+        }
+
+        result = O.run_pipeline(REQUEST, "New Content", clients=clients)
+        evidence = result["blueprint"]["evidence_sufficiency"]
+
+        self.assertEqual(evidence["status"], "thin")
+        self.assertEqual(evidence["expansion_status"], "failed")
+        self.assertEqual(evidence["continuation"], "restricted")
+        self.assertEqual(
+            evidence["expansion_error"],
+            "evidence expansion unavailable",
+        )
+        self.assertEqual(len(g.of("research_blueprint")), 2)
 
 
 def verbatim_extraction(prompt, system, opts):
@@ -113,26 +187,36 @@ class Revamp(Base):
     def test_a_long_source_page_is_digested_by_gemini_and_nothing_is_dropped(self):
         src = long_source()
         self.assertGreater(len(src), 8000)
-        g = H.Stub("gemini", "model-a", script={"extract": [verbatim_extraction]})
-        r = self.run_new("Revamp the Kashi Vishwanath darshan page", "Revamp", source_text=src, clients=self.stubs(g=g))
+        g = H.Stub("gemini", "model-a",
+                   script={"extract": [verbatim_extraction]})
+        r = self.run_new("Revamp the Kashi Vishwanath darshan page",
+                         "Revamp", source_text=src, clients=self.stubs(g=g))
         self.assertEqual(len(self.g.of("extract")), 1)
         research = self.q.of("research")[0]
         self.assertIn("SOURCE PAGE FACTS", research["prompt"])
-        self.assertNotIn("SOURCE PAGE (existing content to revamp)", research["prompt"])
-        for i in (0, 22, 44):                                    # first, middle and last facts are all present
+        self.assertNotIn(
+            "SOURCE PAGE (existing content to revamp)", research["prompt"])
+        # first, middle and last facts are all present
+        for i in (0, 22, 44):
             self.assertIn(f"ritual number {i} at", research["prompt"])
         self.assertLess(len(research["prompt"]), len(src))
-        self.assertLessEqual(self.q.est(research) + research["opts"]["max_tokens"] + 1000, 8000 * 0.75)
+        self.assertLessEqual(self.q.est(research) +
+                             research["opts"]["max_tokens"] + 1000, 8000 * 0.75)
         blueprint = self.g.of("blueprint")[0]
-        self.assertIn(src, blueprint["prompt"])                  # Gemini still gets the complete page, byte for byte
+        # Gemini still gets the complete page, byte for byte
+        self.assertIn(src, blueprint["prompt"])
         self.assertTrue(r["source_digest"]["accepted"])
-        self.assertEqual(r["source_digest"]["model_lines_dropped_not_in_page"], 0)
+        self.assertEqual(r["source_digest"]
+                         ["model_lines_dropped_not_in_page"], 0)
 
     def test_an_untrustworthy_digest_is_never_used_the_full_page_is(self):
         src = long_source()
-        bad = lambda prompt, system, opts: "Main :: The temple is open daily.\nMain :: Entry is free for everyone."     # not in the page
+        # not in the page
+        def bad(prompt, system,
+                opts): return "Main :: The temple is open daily.\nMain :: Entry is free for everyone."
         g = H.Stub("gemini", "model-a", script={"extract": [bad]})
-        r = self.run_new("Revamp the page", "Revamp", source_text=src, clients=self.stubs(g=g))
+        r = self.run_new("Revamp the page", "Revamp",
+                         source_text=src, clients=self.stubs(g=g))
         self.assertFalse(r["source_digest"]["accepted"])
         self.assertTrue(r["source_digest"]["reasons"])
         for c in self.g.calls + self.q.calls:                    # no route ever saw a digest
@@ -144,14 +228,18 @@ class Revamp(Base):
             self.assertIn(src, c["prompt"])
 
     def test_a_short_source_page_needs_no_extra_call(self):
-        self.run_new("Revamp the page", "Revamp", source_text="Darshan\nThe temple opens at 5:30 AM.\nEntry is free.")
+        self.run_new("Revamp the page", "Revamp",
+                     source_text="Darshan\nThe temple opens at 5:30 AM.\nEntry is free.")
         self.assertEqual(self.g.of("extract"), [])
-        self.assertIn("SOURCE PAGE (existing content to revamp)", self.q.of("research")[0]["prompt"])
+        self.assertIn("SOURCE PAGE (existing content to revamp)",
+                      self.q.of("research")[0]["prompt"])
 
     def test_when_the_digest_cannot_be_made_and_the_page_fits_no_safe_route_the_run_pauses_and_later_completes(self):
         src = long_source()
-        g = H.Stub("gemini", "model-a", script={"extract": [H.api_error(429), verbatim_extraction]})
-        r1 = self.run_new("Revamp the page", "Revamp", source_text=src, clients=self.stubs(g=g))
+        g = H.Stub("gemini", "model-a",
+                   script={"extract": [H.api_error(429), verbatim_extraction]})
+        r1 = self.run_new("Revamp the page", "Revamp",
+                          source_text=src, clients=self.stubs(g=g))
         # Gemini is limited (so no digest) and the full page does not fit Groq with headroom: pause, never shorten the evidence
         self.assertEqual(r1["status"], "PAUSED")
         self.assertEqual(r1["paused"]["stage"], "research")
@@ -160,14 +248,17 @@ class Revamp(Base):
             if c["stage"] == "research":
                 self.fail("research must not have run with an incomplete page")
         HEALTH.reset()                                           # Gemini recovers
-        r2 = self.run_new("Revamp the page", "Revamp", source_text=src, clients=self.stubs(g=g))
+        r2 = self.run_new("Revamp the page", "Revamp",
+                          source_text=src, clients=self.stubs(g=g))
         self.assertTrue(r2["source_digest"]["accepted"])
-        self.assertIn(r2["status"], ("COMPLETE", "PARTIAL", "NEEDS_INPUT", "BLUEPRINT_FAILED", "READY"))
+        self.assertIn(r2["status"], ("COMPLETE", "PARTIAL",
+                      "NEEDS_INPUT", "BLUEPRINT_FAILED", "READY"))
 
 
 class QAIsComplete(Base):
     def test_qa_sees_the_whole_draft_and_every_claim(self):
-        draft = ("The temple opens early and many devotees visit for darshan. " * 150) + " ENDMARKER"
+        draft = (
+            "The temple opens early and many devotees visit for darshan. " * 150) + " ENDMARKER"
         g = H.Stub("gemini", "model-a", script={"generate": [draft]})
         self.run_new(clients=self.stubs(g=g))
         qa = self.g.of("qa")[0]["prompt"]
@@ -176,6 +267,130 @@ class QAIsComplete(Base):
         self.assertNotIn("TRUNCATED", qa.upper())
         for i in range(16):
             self.assertIn(f"rule number {i} during darshan hours", qa)
+
+
+class QAReaudit(Base):
+    def test_flagged_removal_triggers_final_qa_reaudit(self):
+        flagged_sentence = (
+            "The temple provides a guaranteed private ritual package "
+            "every morning for all visitors."
+        )
+        draft = (
+            flagged_sentence + "\n"
+            + H.WORDS
+        )
+
+        initial_fail = (
+            'FAIL\nUnsupported claim: "' + flagged_sentence
+            + '" No authoritative source or evidence supports it.'
+        )
+
+        g = H.Stub(
+            "gemini",
+            "model-a",
+            script={
+                "generate": [draft],
+                "qa": [initial_fail, "PASS"],
+            },
+        )
+
+        with mock.patch.dict(os.environ, {"MAX_REVISIONS": "0"}):
+            result = self.run_new(clients=self.stubs(g=g))
+
+        qa = result["qa"]
+
+        self.assertEqual(len(g.of("qa")), 2)
+        self.assertTrue(qa["auto_removed"])
+        self.assertTrue(qa["reaudit_performed"])
+        self.assertEqual(qa["reaudit_verdict"], "PASS")
+        self.assertEqual(qa["status"], "PASS")
+        self.assertNotIn(flagged_sentence, result["draft"])
+
+    def test_failed_final_reaudit_keeps_qa_status_fail(self):
+        flagged_sentence = (
+            "The temple provides a guaranteed private ritual package "
+            "every morning for all visitors."
+        )
+        draft = flagged_sentence + "\n" + H.WORDS
+
+        initial_fail = (
+            'FAIL\nUnsupported claim: "' + flagged_sentence
+            + '" No authoritative source or evidence supports it.'
+        )
+
+        g = H.Stub(
+            "gemini",
+            "model-a",
+            script={
+                "generate": [draft],
+                "qa": [
+                    initial_fail,
+                    "FAIL\nThe cleaned draft still contains unsupported content.",
+                ],
+            },
+        )
+
+        with mock.patch.dict(os.environ, {"MAX_REVISIONS": "0"}):
+            result = self.run_new(clients=self.stubs(g=g))
+
+        qa = result["qa"]
+
+        self.assertEqual(len(g.of("qa")), 2)
+        self.assertTrue(qa["reaudit_performed"])
+        self.assertEqual(qa["reaudit_status"], "FAIL")
+        self.assertEqual(qa["status"], "FAIL")
+
+
+class PromptAlternatives(Base):
+    def test_qa_revision_passes_all_compact_alternatives_to_router(self):
+        flagged_sentence = (
+            "The temple provides a guaranteed private ritual package "
+            "every morning for all visitors."
+        )
+        draft = flagged_sentence + "\n" + H.WORDS
+
+        initial_fail = (
+            'FAIL\nUnsupported claim: "' + flagged_sentence
+            + '" No authoritative source or evidence supports it.'
+        )
+
+        g = H.Stub(
+            "gemini",
+            "model-a",
+            script={
+                "generate": [draft],
+                "qa": [initial_fail, "PASS"],
+                "revise": [draft],
+            },
+        )
+
+        clients = self.stubs(g=g)
+
+        with mock.patch.dict(os.environ, {"MAX_REVISIONS": "1"}):
+            with mock.patch.object(
+                self.router,
+                "generate",
+                wraps=self.router.generate,
+            ) as routed_generate:
+                result = self.run_new(clients=clients)
+
+        revise_calls = [
+            call for call in routed_generate.call_args_list
+            if call.kwargs.get("stage") == "revise"
+        ]
+
+        self.assertEqual(len(revise_calls), 1)
+
+        alternatives = revise_calls[0].kwargs.get("alt_prompts", [])
+
+        self.assertEqual(len(alternatives), 4)
+
+        for prompt in alternatives:
+            self.assertIn("VERIFIED CLAIMS", prompt)
+            self.assertIn("UNVERIFIED CLAIMS", prompt)
+            self.assertIn("MUST NOT be invented", prompt)
+
+        self.assertEqual(result["revisions"], 1)
 
 
 class IncidentReplay(Base):
@@ -204,7 +419,8 @@ class IncidentReplay(Base):
             self.retry_args.append(("groq", retries))
             self.groq_posts.append(payload)
             if groq_fails:
-                raise H.api_error(429, "Rate limit reached for model on tokens per minute (TPM): Limit 8000. Please try again in 9s")
+                raise H.api_error(
+                    429, "Rate limit reached for model on tokens per minute (TPM): Limit 8000. Please try again in 9s")
             return {"choices": [{"message": {"content": H.research_json()}, "finish_reason": "stop"}],
                     "usage": {"prompt_tokens": 2200, "completion_tokens": 900, "total_tokens": 3100}}
         env = mock.patch.dict(os.environ, {"GEMINI_MIN_INTERVAL": "0", "GEMINI_MODEL": "gem-x", "GROQ_MODEL": "openai/gpt-oss-120b",
@@ -214,7 +430,8 @@ class IncidentReplay(Base):
         self.addCleanup(env.stop)
         gem = GeminiClient(api_key="AIzaFakeFakeFakeFakeFake12345")
         groq = GroqClient(api_key="gsk_fakefakefakefakefake123456")
-        generous = mock.patch("app.ai.budget.GEMINI_LIMITS", [{"model": "gem-x", "group": "unverified", "rpm": 1000, "tpm": 50_000_000, "rpd": 100000}])
+        generous = mock.patch("app.ai.budget.GEMINI_LIMITS", [
+                              {"model": "gem-x", "group": "unverified", "rpm": 1000, "tpm": 50_000_000, "rpd": 100000}])
         generous.start()
         self.addCleanup(generous.stop)
         p1 = mock.patch("app.ai.gemini_client.post_json", gemini_post)
@@ -233,7 +450,8 @@ class IncidentReplay(Base):
         self.assertEqual(r["status"], "COMPLETE")
         self.assertEqual([p for p in self.gemini_posts if "tools" in p], [])
         self.assertEqual(len(self.groq_posts), 1)
-        self.assertTrue(self.retry_args and all(n == 0 for _, n in self.retry_args), self.retry_args)   # whole run, both providers
+        self.assertTrue(self.retry_args and all(
+            n == 0 for _, n in self.retry_args), self.retry_args)   # whole run, both providers
         self.assertIn({"type": "browser_search"}, self.groq_posts[0]["tools"])
         self.assertEqual(r["qa"]["status"], "PASS")
 
@@ -242,9 +460,12 @@ class IncidentReplay(Base):
         r1 = O.run_pipeline(REQUEST, "New Content", clients=clients)
         r2 = O.run_pipeline(REQUEST + " today", "New Content", clients=clients)
         grounded = [p for p in self.gemini_posts if "tools" in p]
-        self.assertEqual(len(grounded), 1)                                    # the single probe, across both runs
-        self.assertEqual(HEALTH.grounding_state("gem-x", GeminiClient(api_key="AIzaFakeFakeFakeFakeFake12345").key_id), "unavailable")
-        self.assertTrue(any("WITHOUT web search" in e for e in r1["fallbacks"]))
+        # the single probe, across both runs
+        self.assertEqual(len(grounded), 1)
+        self.assertEqual(HEALTH.grounding_state(
+            "gem-x", GeminiClient(api_key="AIzaFakeFakeFakeFakeFake12345").key_id), "unavailable")
+        self.assertTrue(
+            any("WITHOUT web search" in e for e in r1["fallbacks"]))
         self.assertIn(r2["status"], ("COMPLETE", "PARTIAL"))
 
     def test_usage_is_recorded_for_every_call(self):
@@ -254,7 +475,8 @@ class IncidentReplay(Base):
         self.assertGreaterEqual(len(rows), 4)
         self.assertEqual({r["provider"] for r in rows}, {"gemini", "groq"})
         self.assertTrue(all(r["ok"] for r in rows))
-        self.assertTrue(any(r.get("search") and r["provider"] == "groq" for r in rows))
+        self.assertTrue(
+            any(r.get("search") and r["provider"] == "groq" for r in rows))
         self.assertNotIn("AIza", json.dumps(rows))
 
 
@@ -262,31 +484,41 @@ class PauseAndResume(Base):
     def setUp(self):
         super().setUp()
         self.disk = tempfile.mkdtemp()
-        self.cache = mock.patch.dict(os.environ, {"PIPELINE_CACHE": "true", "CACHE_DIR": self.disk})
+        self.cache = mock.patch.dict(
+            os.environ, {"PIPELINE_CACHE": "true", "CACHE_DIR": self.disk})
         self.cache.start()
         self.addCleanup(self.cache.stop)
 
     def test_no_safe_provider_pauses_instead_of_crashing_and_resumes_from_memory(self):
-        g = H.Stub("gemini", "model-a", script={"generate": [H.api_error(429)]})
+        g = H.Stub("gemini", "model-a",
+                   script={"generate": [H.api_error(429)]})
         q = H.Stub("groq", "oss-120b", search=True)
         stage_cache = {}
-        r1 = O.run_pipeline(REQUEST, "New Content", clients=self.stubs(g, q), stage_cache=stage_cache)
+        r1 = O.run_pipeline(REQUEST, "New Content",
+                            clients=self.stubs(g, q), stage_cache=stage_cache)
         self.assertEqual(r1["status"], "PAUSED")
         self.assertEqual(r1["paused"]["stage"], "generate")
-        self.assertTrue(r1["blueprint"])                                     # the work so far is kept
-        self.assertEqual(q.of("generate"), [])                               # Groq could not take it with headroom: not tried
+        # the work so far is kept
+        self.assertTrue(r1["blueprint"])
+        # Groq could not take it with headroom: not tried
+        self.assertEqual(q.of("generate"), [])
         self.assertTrue(stage_cache)
 
-        HEALTH.reset()                                                       # time passes, Gemini recovers
-        shutil.rmtree(self.disk, ignore_errors=True)                         # ...and the server's disk was wiped by a restart
-        r2 = O.run_pipeline(REQUEST, "New Content", clients=self.stubs(g, q), stage_cache=stage_cache)
+        # time passes, Gemini recovers
+        HEALTH.reset()
+        # ...and the server's disk was wiped by a restart
+        shutil.rmtree(self.disk, ignore_errors=True)
+        r2 = O.run_pipeline(REQUEST, "New Content",
+                            clients=self.stubs(g, q), stage_cache=stage_cache)
         self.assertEqual(r2["status"], "COMPLETE")
-        self.assertEqual(len(q.of("research")), 1)                           # research was NOT paid for again
+        # research was NOT paid for again
+        self.assertEqual(len(q.of("research")), 1)
         self.assertEqual(len(g.of("blueprint")), 1)
 
     def test_a_paused_result_has_everything_the_screen_needs(self):
         g = H.Stub("gemini", "model-a", default=lambda *a: H.api_error(429))
-        r = O.run_pipeline(REQUEST, "New Content", clients=self.stubs(g), stage_cache={})
+        r = O.run_pipeline(REQUEST, "New Content",
+                           clients=self.stubs(g), stage_cache={})
         self.assertEqual(r["status"], "PAUSED")
         for key in ("paused", "qa", "draft", "blueprint", "fallbacks"):
             self.assertIn(key, r)

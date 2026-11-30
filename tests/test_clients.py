@@ -7,6 +7,7 @@ from app.ai import budget
 from app.ai.base import ApiError, CapabilityUnavailable, OutputTruncated
 from app.ai.gemini_client import GeminiClient, UNGROUNDED_NOTE
 from app.ai.groq_client import GroqClient
+from app.ai.nvidia_client import NvidiaClient
 from app.ai.health import HEALTH
 from app.ai.pool import KeyPool
 from app.config import runtime
@@ -37,7 +38,8 @@ class GeminiBase(unittest.TestCase):
         queue = list(responses)
 
         def post(url, payload, headers, retries=0, **kw):
-            self.posts.append({"url": url, "payload": payload, "retries": retries})
+            self.posts.append(
+                {"url": url, "payload": payload, "retries": retries})
             r = queue.pop(0) if len(queue) > 1 else queue[0]
             if isinstance(r, Exception):
                 raise r
@@ -53,11 +55,14 @@ class GeminiUsage(GeminiBase):
         with self.fake(GEMINI_OK):
             self.client().generate("hi", system="rules", stage="qa", max_tokens=800)
         row = LOG.rows()[-1]
-        self.assertEqual((row["provider"], row["stage"], row["ok"]), ("gemini", "qa", True))
+        self.assertEqual((row["provider"], row["stage"],
+                         row["ok"]), ("gemini", "qa", True))
         self.assertEqual((row["prompt_tokens"], row["completion_tokens"], row["total_tokens"], row["cached_tokens"]),
                          (900, 150, 1050, 400))
         self.assertEqual(row["thinking_tokens"], 30)
-        self.assertEqual(self.posts[0]["payload"]["generationConfig"]["maxOutputTokens"], 800)    # exactly the reservation
+        # exactly the reservation
+        self.assertEqual(self.posts[0]["payload"]
+                         ["generationConfig"]["maxOutputTokens"], 800)
         self.assertNotIn("AIza", str(row))
 
     def test_usage_is_counted_in_the_rolling_window(self):
@@ -72,7 +77,8 @@ class GeminiUsage(GeminiBase):
         self.assertTrue(LOG.rows()[-1]["error"].startswith("overload"))
 
     def test_a_reply_cut_at_the_output_limit_is_not_returned_as_an_answer(self):
-        cut = {"candidates": [{"content": {"parts": [{"text": "{\"a\":"}]}, "finishReason": "MAX_TOKENS"}]}
+        cut = {"candidates": [
+            {"content": {"parts": [{"text": "{\"a\":"}]}, "finishReason": "MAX_TOKENS"}]}
         with self.fake(cut), self.assertRaises(OutputTruncated):
             self.client().generate("hi", stage="qa")
 
@@ -90,8 +96,10 @@ class GeminiGrounding(GeminiBase):
         with self.fake(H.api_error(429, self.BODY)), self.assertRaises(CapabilityUnavailable):
             c.generate("q", system="s", stage="research", grounded=True)
         self.assertEqual(len(self.grounded_posts()), 1)
-        self.assertEqual(self.grounded_posts()[0]["retries"], 0)               # no 15 s retries on a probe
-        self.assertEqual(HEALTH.grounding_state("gem-x", c.key_id), "unavailable")
+        # no 15 s retries on a probe
+        self.assertEqual(self.grounded_posts()[0]["retries"], 0)
+        self.assertEqual(HEALTH.grounding_state(
+            "gem-x", c.key_id), "unavailable")
 
     def test_an_unsupported_grounding_request_is_never_repeated(self):
         c = self.client()
@@ -100,7 +108,8 @@ class GeminiGrounding(GeminiBase):
                 c.generate("q", stage="research", grounded=True)
             for _ in range(5):
                 with self.assertRaises(CapabilityUnavailable):
-                    c.generate("q", stage="research", grounded=True)           # refused locally: no HTTP call
+                    # refused locally: no HTTP call
+                    c.generate("q", stage="research", grounded=True)
         self.assertEqual(len(self.posts), 1)
 
     def test_direct_use_falls_back_to_a_flagged_plain_call_and_remembers(self):
@@ -108,14 +117,17 @@ class GeminiGrounding(GeminiBase):
         with self.fake(H.api_error(429, self.BODY), GEMINI_OK):
             out = c.generate("q", stage="research")
             out2 = c.generate("q", stage="research")
-        self.assertTrue(out.endswith(UNGROUNDED_NOTE) and out2.endswith(UNGROUNDED_NOTE))
-        self.assertEqual(len(self.grounded_posts()), 1)                        # the second call went straight to plain
+        self.assertTrue(out.endswith(UNGROUNDED_NOTE)
+                        and out2.endswith(UNGROUNDED_NOTE))
+        # the second call went straight to plain
+        self.assertEqual(len(self.grounded_posts()), 1)
 
     def test_success_confirms_the_capability(self):
         c = self.client()
         with self.fake(GEMINI_OK):
             c.generate("q", stage="research", grounded=True)
-        self.assertEqual(HEALTH.grounding_state("gem-x", c.key_id), "available")
+        self.assertEqual(HEALTH.grounding_state(
+            "gem-x", c.key_id), "available")
 
     def test_a_real_rate_limit_is_not_mistaken_for_missing_grounding(self):
         c = self.client()
@@ -142,13 +154,16 @@ class GeminiGrounding(GeminiBase):
         self.assertEqual(self.posts, [])
 
     def test_each_key_is_judged_separately_by_the_pool(self):
-        c1, c2 = GeminiClient(api_key="AIzaKEYoneKEYoneKEYoneKEY1"), GeminiClient(api_key="AIzaKEYtwoKEYtwoKEYtwoKEY2")
+        c1, c2 = GeminiClient(api_key="AIzaKEYoneKEYoneKEYoneKEY1"), GeminiClient(
+            api_key="AIzaKEYtwoKEYtwoKEYtwoKEY2")
         pool = KeyPool("gemini", [c1, c2])
         with self.fake(H.api_error(429, self.BODY), GEMINI_OK):
             out = pool.generate("q", stage="research", grounded=True)
         self.assertEqual(out, "hello")
-        self.assertEqual(HEALTH.grounding_state("gem-x", c1.key_id), "unavailable")
-        self.assertEqual(HEALTH.grounding_state("gem-x", c2.key_id), "available")
+        self.assertEqual(HEALTH.grounding_state(
+            "gem-x", c1.key_id), "unavailable")
+        self.assertEqual(HEALTH.grounding_state(
+            "gem-x", c2.key_id), "available")
 
 
 class GeminiModels(GeminiBase):
@@ -170,7 +185,8 @@ class GeminiModels(GeminiBase):
                                    "provider.gemini_stage_models": {"qa": "confirmed-lite"},
                                    "provider.gemini_model_pool": ["second", "gem-x"]}):
             c = self.client()
-            self.assertEqual(c.model_chain("qa"), ["confirmed-lite", "gem-x", "second"])
+            self.assertEqual(c.model_chain("qa"), [
+                             "confirmed-lite", "gem-x", "second"])
             self.assertEqual(c.model_chain("generate"), ["gem-x", "second"])
 
     def test_an_explicit_model_gets_no_hidden_internal_fallback(self):
@@ -207,7 +223,8 @@ class GroqCalls(GroqBase):
 
     def test_research_enforces_the_cap_and_uses_browser_search(self):
         with self.fake(GROQ_OK):
-            self.client().generate("q", system="s", stage="research", max_tokens=2000, planned=True)
+            self.client().generate("q", system="s", stage="research",
+                                   max_tokens=2000, planned=True)
         p = self.posts[0]
         self.assertEqual(p["max_completion_tokens"], 2000)
         self.assertEqual(p["tools"], [{"type": "browser_search"}])
@@ -219,20 +236,25 @@ class GroqCalls(GroqBase):
 
     def test_real_usage_cached_tokens_and_search_flag_are_recorded(self):
         with self.fake(GROQ_OK):
-            self.client().generate("q" * 100, system="s" * 100, stage="research", max_tokens=2000, planned=True)
+            self.client().generate("q" * 100, system="s" * 100,
+                                   stage="research", max_tokens=2000, planned=True)
         r = LOG.rows()[-1]
-        self.assertEqual((r["prompt_tokens"], r["completion_tokens"], r["cached_tokens"]), (700, 90, 512))
+        self.assertEqual(
+            (r["prompt_tokens"], r["completion_tokens"], r["cached_tokens"]), (700, 90, 512))
         self.assertTrue(r["search"])
-        self.assertEqual(budget.TRACKER.tokens_last("groq", "openai/gpt-oss-120b"), 790)
+        self.assertEqual(budget.TRACKER.tokens_last(
+            "groq", "openai/gpt-oss-120b"), 790)
 
     def test_the_providers_remaining_token_counter_feeds_the_planner(self):
         with self.fake(GROQ_OK, headers={"x-ratelimit-remaining-tokens": "2500", "x-ratelimit-reset-tokens": "30s"}):
             self.client().generate("q", stage="qa", max_tokens=800, planned=True)
-        self.assertEqual(budget.TRACKER.used_from_headers("groq", "openai/gpt-oss-120b", 8000), 5500)
+        self.assertEqual(budget.TRACKER.used_from_headers(
+            "groq", "openai/gpt-oss-120b", 8000), 5500)
         self.assertEqual(LOG.rows()[-1]["remaining_tokens"], 2500)
 
     def test_a_reply_cut_by_the_cap_raises_and_is_logged_as_failed(self):
-        cut = {"choices": [{"message": {"content": "{\"a\":"}, "finish_reason": "length"}], "usage": {"total_tokens": 2100}}
+        cut = {"choices": [{"message": {"content": "{\"a\":"},
+                            "finish_reason": "length"}], "usage": {"total_tokens": 2100}}
         with self.fake(cut), self.assertRaises(OutputTruncated):
             self.client().generate("q", stage="research", max_tokens=2000, planned=True)
         self.assertFalse(LOG.rows()[-1]["ok"])
@@ -247,6 +269,58 @@ class GroqCalls(GroqBase):
         with self.fake(GROQ_OK):
             self.client().generate("p" * 100, stage="qa", planned=True, max_tokens=300)
         self.assertEqual(len(self.posts), 1)
+
+
+class NvidiaCalls(unittest.TestCase):
+
+    def setUp(self):
+        H.reset_state()
+        self.posts = []
+
+    def client(self):
+        return NvidiaClient(api_key="nvapi-fake-test-key")
+
+    def test_basic_generation_and_usage_are_recorded(self):
+        response = {
+            "choices": [
+                {
+                    "message": {"content": "hello"},
+                    "finish_reason": "stop"
+                }
+            ],
+            "usage": {
+                "prompt_tokens": 100,
+                "completion_tokens": 40,
+                "total_tokens": 140
+            }
+        }
+
+        def post(url, payload, headers, retries=0, **kwargs):
+            self.posts.append({
+                "url": url,
+                "payload": payload,
+                "headers": headers,
+                "retries": retries
+            })
+            return response
+
+        with mock.patch("app.ai.nvidia_client.post_json", post):
+            out = self.client().generate(
+                "hi",
+                system="rules",
+                stage="qa",
+                max_tokens=800,
+                planned=True
+            )
+
+        self.assertEqual(out, "hello")
+        self.assertEqual(len(self.posts), 1)
+        self.assertEqual(self.posts[0]["payload"]["max_tokens"], 800)
+
+        row = LOG.rows()[-1]
+        self.assertEqual(row["provider"], "nvidia")
+        self.assertTrue(row["ok"])
+        self.assertEqual(row["total_tokens"], 140)
 
 
 if __name__ == "__main__":
