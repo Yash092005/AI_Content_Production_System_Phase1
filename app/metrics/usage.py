@@ -90,7 +90,9 @@ class UsageLog:
         vals = []
         for r in self._ok(provider, stage):
             if r.get("search") and r.get("prompt_tokens") and r.get("chars_in"):
-                vals.append(max(0, r["prompt_tokens"] - int(r["chars_in"] / cpt)))
+                cached = (r.get("cached_tokens") or 0) if provider == "groq" else 0
+                prompt = max(0, r["prompt_tokens"] - cached)
+                vals.append(max(0, prompt - int(r["chars_in"] / cpt)))
         return _q90(vals) if len(vals) >= MIN_SAMPLES else None
 
     # ---- reporting ---------------------------------------------------------------------------------------------

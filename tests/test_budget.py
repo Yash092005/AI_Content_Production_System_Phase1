@@ -85,6 +85,67 @@ class PlanMath(unittest.TestCase):
         p = groq_plan(tracker=tr)
         self.assertAlmostEqual(p.headroom["tpd"], 1 - (160000 + 4500) / 200000)
 
+    def test_failed_requests_do_not_consume_rpm_or_rpd_slots(self):
+        from app.ai.base import ApiError, CapabilityUnavailable
+        from app.ai.budget import request_consumes_quota
+        clock = FakeClock()
+        tr = Tracker(clock)
+        # Gemini & Groq: pre-execution 400/401/403/404 rejections & local CapabilityUnavailable do not consume RPM/RPD.
+        for prov in ("gemini", "groq"):
+            for err in (
+                ApiError(400, "bad request"),
+                ApiError(401, "unauthorized"),
+                ApiError(403, "forbidden"),
+                ApiError(404, "not found"),
+                CapabilityUnavailable(prov, "grounding"),
+            ):
+                self.assertFalse(request_consumes_quota(err, prov))
+                rid = tr.reserve(prov, "m", 100)
+                tr.settle(prov, "m", rid, 0, failed=True, counted=request_consumes_quota(err, prov))
+            self.assertEqual(tr.requests_last(prov, "m"), 0)
+            self.assertEqual(tr.requests_today(prov, "m"), 0)
+
+        # HTTP 429 is counted conservatively for Gemini and Groq (excluded from learned ceilings via failed=True).
+        for prov in ("gemini", "groq"):
+            err_429 = ApiError(429, "rate limit")
+            self.assertTrue(request_consumes_quota(err_429, prov))
+            rid = tr.reserve(prov, "m-429", 100)
+            tr.settle(prov, "m-429", rid, 0, failed=True, counted=request_consumes_quota(err_429, prov))
+            self.assertEqual(tr.requests_today(prov, "m-429"), 1)
+
+        # NVIDIA: unverified HTTP error quota semantics -> all HTTP errors count conservatively; local CapabilityUnavailable does not.
+        self.assertFalse(request_consumes_quota(CapabilityUnavailable("nvidia", "cap"), "nvidia"))
+        for err in (ApiError(429, "rate limit"), ApiError(400, "bad"), ApiError(403, "forbidden"), ApiError(503, "busy")):
+            self.assertTrue(request_consumes_quota(err, "nvidia"))
+            rid = tr.reserve("nvidia", "m", 100)
+            tr.settle("nvidia", "m", rid, 0, failed=True, counted=request_consumes_quota(err, "nvidia"))
+        self.assertEqual(tr.requests_today("nvidia", "m"), 4)
+
+        # Gemini 5xx responses and unknown/network failures DO count conservatively in RPM/RPD,
+        # while still remaining excluded from learned ceilings.
+        for err in (ApiError(500, "err"), ApiError(502, "gw"), ApiError(503, "busy"), ApiError(504, "timeout"), RuntimeError("network")):
+            self.assertTrue(request_consumes_quota(err, "gemini"))
+            rid = tr.reserve("gemini", "gemini-3.6-flash", 100)
+            tr.settle("gemini", "gemini-3.6-flash", rid, 0, failed=True, counted=request_consumes_quota(err, "gemini"))
+        self.assertEqual(tr.requests_last("gemini", "gemini-3.6-flash"), 5)
+        self.assertEqual(tr.requests_today("gemini", "gemini-3.6-flash"), 5)
+        tr.note_limit_hit("gemini", "gemini-3.6-flash", "rpm")
+        self.assertEqual(tr.learned("gemini", "gemini-3.6-flash"), {})
+
+    def test_env_map_supports_budget_headroom_and_grounding_retry_hours(self):
+        from app.config import schema as S
+        cfg = S.config_from_env({
+            "BUDGET_TARGET_HEADROOM": "0.30",
+            "BUDGET_FLOOR_HEADROOM": "0.22",
+            "BUDGET_HARD_CEILING": "0.78",
+            "GEMINI_GROUNDING_RETRY_HOURS": "12",
+        })
+        self.assertEqual(cfg["provider"]["gemini_model"], "gemini-3.6-flash")
+        self.assertEqual(cfg["budget"]["target_headroom"], 0.30)
+        self.assertEqual(cfg["budget"]["floor_headroom"], 0.22)
+        self.assertEqual(cfg["budget"]["hard_ceiling"], 0.78)
+        self.assertEqual(cfg["research"]["grounding_retry_hours"], 12.0)
+
     def test_provider_headers_beat_our_own_window_when_they_show_more_use(self):
         clock = FakeClock()
         tr = Tracker(clock)
@@ -156,6 +217,11 @@ class PlanMath(unittest.TestCase):
         self.assertEqual(lim.tpm, 5000)
         self.assertEqual(lim.context, 65536)
 
+    def test_nvidia_does_not_invent_tpm_when_unconfigured(self):
+        with runtime.use_settings(Settings({})):
+            lim = limits_for("nvidia", "mistralai/mistral-large-4-1t-a52b", "nvidia:test", Tracker(FakeClock()))
+        self.assertEqual(lim.tpm, 0)
+        self.assertEqual(lim.context, 131072)
     def test_a_ceiling_is_learned_from_a_limit_error_and_kept_below_it(self):
         clock = FakeClock()
         tr = Tracker(clock)
@@ -214,6 +280,16 @@ class CapsAndCalibration(unittest.TestCase):
                          search=True, chars_in=4000, prompt_tokens=2600)
         self.assertEqual(tool_reserve("groq", "research",
                          True, usage), int((2600 - 1000) * 1.2))
+    def test_groq_tool_overhead_excludes_cached_and_does_not_trip_context(self):
+        usage = UsageLog()
+        for _ in range(5):
+            usage.record(provider="groq", stage="research", ok=True,
+                         search=True, chars_in=4000, prompt_tokens=200000, cached_tokens=70000)
+        # Billable prompt = 130,000; minus 1,000 input = 129,000; * 1.2 = 154,800 (> 131,072 context)
+        self.assertEqual(tool_reserve("groq", "research", True, usage), int((130000 - 1000) * 1.2))
+        p = plan("groq", "m", "research", "s" * 2000, "p" * 2000, out_cap=1700, search=True,
+                 tracker=Tracker(FakeClock()), usage=usage)
+        self.assertGreater(p.headroom["context"], 0.9)
 
     def test_input_estimate_uses_the_measured_ratio(self):
         usage = UsageLog()

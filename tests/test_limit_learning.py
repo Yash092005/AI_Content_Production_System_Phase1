@@ -118,6 +118,16 @@ class LearnedCeilings(unittest.TestCase):
         p = plan("groq", GROQ, "qa", "s", "tiny", tracker=self.tr, usage=UsageLog())
         self.assertTrue(p.fits(0.20))
 
+    def test_learned_rpm_one_does_not_deadlock_empty_window(self):
+        self.tr.reserve("gemini", GEM, 100)
+        self.tr.note_limit_hit("gemini", GEM, "rpm")
+        self.clock.t += 65  # minute window is now empty, learned rpm=1 still active (<10m)
+        p = plan("gemini", GEM, "qa", "s", "tiny", tracker=self.tr, usage=UsageLog())
+        self.assertTrue(p.fits(0.20))
+        # A 2nd request in the same minute is still blocked
+        self.tr.reserve("gemini", GEM, 100)
+        p2 = plan("gemini", GEM, "qa", "s", "tiny", tracker=self.tr, usage=UsageLog())
+        self.assertFalse(p2.fits(0.20))
 
 class DailyReset(unittest.TestCase):
     def test_gemini_resets_at_midnight_pacific(self):

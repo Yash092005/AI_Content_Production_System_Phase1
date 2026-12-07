@@ -1,5 +1,6 @@
 
 import os
+import threading
 import time
 
 from app.ai import budget
@@ -10,6 +11,22 @@ from app.config import runtime
 from app.metrics.usage import LOG
 
 URL = "https://integrate.api.nvidia.com/v1/chat/completions"
+_PACE_LOCK = threading.Lock()
+_next_allowed = [0.0]
+
+
+def _pace_nvidia(gap, now_fn=time.monotonic, sleep_fn=time.sleep):
+    """Reserve the next send slot under a lock so concurrent requests cannot bypass the interval."""
+    if gap <= 0:
+        return 0.0
+    with _PACE_LOCK:
+        now = now_fn()
+        slot = max(now, _next_allowed[0])
+        _next_allowed[0] = slot + gap
+        wait = slot - now
+    if wait > 0:
+        sleep_fn(wait)
+    return wait
 
 
 class NvidiaClient:
@@ -48,16 +65,18 @@ class NvidiaClient:
             return int(runtime.get(
                 "provider.nvidia_revision_tpm",
                 "NVIDIA_REVISION_TPM",
-                3000,
-            ))
+                0,
+            ) or 0)
         return int(runtime.get(
             "provider.nvidia_tpm",
             "NVIDIA_TPM",
-            4000,
-        ))
+            0,
+        ) or 0)
 
     def _throttle(self, model, est, stage=None):
         limit = self._tpm_limit(model, stage)
+        if limit <= 0:
+            return
 
         if est > limit:
             raise RuntimeError(
@@ -98,6 +117,7 @@ class NvidiaClient:
 
         if not opts.get("planned"):
             self._throttle(model, est, stage=stage)
+        gap = float(runtime.get("provider.nvidia_min_interval", "NVIDIA_MIN_INTERVAL", 2.0) or 0.0)
 
         payload = {
             "model": model,
@@ -138,6 +158,7 @@ class NvidiaClient:
                 headers,
                 retries=0 if opts.get("planned") else self.retries,
                 meta=meta,
+                before_attempt=lambda: _pace_nvidia(gap),
             )
 
             choice = data["choices"][0]
@@ -155,7 +176,8 @@ class NvidiaClient:
             )
 
             budget.TRACKER.settle(
-                "nvidia", model, rid, 0, group=group, failed=True
+                "nvidia", model, rid, 0, group=group, failed=True,
+                counted=budget.request_consumes_quota(e, "nvidia"),
             )
 
             GROUPS.observe_from_error("nvidia", self.key_id, e)

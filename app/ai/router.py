@@ -89,7 +89,7 @@ class Router:
         for c in _members(self.gemini):
             chain = c.model_chain(stage) if hasattr(
                 c, "model_chain") else [getattr(c, "model", "")]
-            for m in chain[:1]:
+            for m in chain:
                 states.append(self.health.grounding_state(
                     m, getattr(c, "key_id", "?")))
         if "available" in states or (grounding_policy() == "yes" and "unavailable" not in states):
@@ -144,17 +144,16 @@ class Router:
         groq_search = bool(getattr(self.groq, "grounded_research", False))
         out = []
         if state == "available":
-            out += self._expand("gemini", stage, "grounded",
-                                first_model_only=True)
+            out += [c for c in self._expand("gemini", stage, "grounded")
+                    if self.health.grounding_state(c.model, c.key) != "unavailable"]
         if groq_search:
             out += self._expand("groq", stage, "search")
         # one probe per key and model, remembered either way; never before a confirmed route
         if state == "unknown":
-            out += self._expand("gemini", stage, "grounded",
-                                probe=True, first_model_only=True)
+            out += [c for c in self._expand("gemini", stage, "grounded", probe=True)
+                    if self.health.grounding_state(c.model, c.key) == "unknown"]
         # degraded routes (no search): last resort, always flagged UNVERIFIED
-        # degraded routes (no search): last resort, always flagged UNVERIFIED
-        out += self._expand("gemini", stage, "degraded", first_model_only=True)
+        out += self._expand("gemini", stage, "degraded")
         if not groq_search:
             out += self._expand("groq", stage, "degraded")
         out += self._expand("nvidia", stage, "degraded")
@@ -168,7 +167,7 @@ class Router:
         rest = self.health.cooling(
             cand.provider, cand.model, self._scope(cand))
         if cand.pool is not None:
-            rest = max(rest, cand.pool.key_rest(cand.client))
+            rest = max(rest, cand.pool.key_rest(cand.client, cand.model))
         return rest
 
     @staticmethod

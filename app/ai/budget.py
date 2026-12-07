@@ -31,6 +31,24 @@ DEFAULT_WORDS = 900
 GEMINI_MODEL_MAX_OUTPUT = 65536
 
 
+PRE_INFERENCE_STATUS = {400, 401, 403, 404}
+
+
+def request_consumes_quota(exc, provider=None):
+    """True if a failed call should count conservatively toward RPM/RPD.
+    Local pre-inference CapabilityUnavailable never counts.
+    For Gemini and Groq, pre-execution 400/401/403/404 rejections do not reach model inference;
+    429s are counted conservatively because provider docs do not establish they are excluded from all
+    request quota counters. 5xx, OutputTruncated, unknown/network errors, and NVIDIA HTTP errors count conservatively."""
+    from app.ai.base import CapabilityUnavailable
+    if isinstance(exc, CapabilityUnavailable):
+        return False
+    status = getattr(exc, "status", None)
+    if provider in ("gemini", "groq") and status in PRE_INFERENCE_STATUS:
+        return False
+    return True
+
+
 def _f(v, default):
     try:
         return float(v)
@@ -106,17 +124,21 @@ def limits_for(provider, model, group=None, tracker=None):
             context=_i(runtime.get(
                 "budget.groq_context", None, 131072), 131072),
             tpm=_i(runtime.get("provider.groq_tpm", "GROQ_TPM", 8000), 8000),
-            tpd=_i(runtime.get("budget.groq_tpd", None, 200000), 200000),
+            tpd=_i(runtime.get("budget.groq_tpd", "GROQ_TPD", 200000), 200000),
             rpm=_i(runtime.get("budget.groq_rpm", None, 30), 30),
             rpd=_i(runtime.get("budget.groq_rpd", None, 1000), 1000),
             source="official (free plan)",
         )
 
     elif provider == "nvidia":
+        # Do not invent a 4000 TPM cap when unconfigured; NVIDIA NIM free tier is RPM-governed.
+        tpm_val = _f(runtime.get("provider.nvidia_tpm", "NVIDIA_TPM", 0), 0)
+        rpm_val = _f(runtime.get("budget.nvidia_rpm", "NVIDIA_RPM", 0), 0)
         lim = Limits(
             context=_i(runtime.get(
                 "budget.nvidia_context", None, 131072), 131072),
-            tpm=_i(runtime.get("provider.nvidia_tpm", "NVIDIA_TPM", 4000), 4000),
+            tpm=int(tpm_val) if tpm_val > 0 else 0,
+            rpm=int(rpm_val) if rpm_val > 0 else 0,
             source="configured (NVIDIA)",
         )
 
@@ -160,8 +182,11 @@ def limits_for(provider, model, group=None, tracker=None):
     for field_name in ("rpm", "rpd"):
         seen = learned.get(field_name)
         if seen:
+            # A learned ceiling of 1 would produce 1 - 1/1 = 0% headroom and deadlock even an empty window;
+            # clamping to >= 2 allows 1 request per window while still blocking a 2nd.
+            effective = max(2, seen)
             cur = getattr(lim, field_name)
-            setattr(lim, field_name, min(cur, seen) if cur else seen)
+            setattr(lim, field_name, min(cur, effective) if cur else effective)
 
     return lim
 
@@ -201,22 +226,27 @@ class Tracker:
         with self._lock:
             self._seq += 1
             self._dq(self._k(provider, model, group)).append(
-                [self.clock(), int(tokens), self._seq, False])
+                [self.clock(), int(tokens), self._seq, False, True])
             return self._seq
 
-    def settle(self, provider, model, rid, tokens, group=None, failed=False):
-        """Correct a reservation to real usage. Failed requests remain counted for pacing,
-        but are excluded from learned request quota ceilings."""
+    def settle(self, provider, model, rid, tokens, group=None, failed=False, counted=True):
+        """Correct a reservation to real usage.
+        `failed=True` excludes the call from learned request ceilings.
+        `counted=False` excludes confirmed pre-execution rejections (400/401/403/404) from RPM/RPD."""
         with self._lock:
             for row in self._dq(self._k(provider, model, group)):
                 if row[2] == rid:
                     row[1] = int(tokens)
                     row[3] = bool(failed)
+                    if len(row) > 4:
+                        row[4] = bool(counted)
+                    else:
+                        row.append(bool(counted))
                     return
 
     def _window(self, key, seconds):
         cutoff = self.clock() - seconds
-        rows = [r for r in self._dq(key) if r[0] >= cutoff]
+        rows = [r for r in self._dq(key) if r[0] >= cutoff and (len(r) <= 4 or r[4])]
         return sum(r[1] for r in rows), len(rows)
 
     def tokens_last(self, provider, model, seconds=60.0, group=None):
@@ -396,7 +426,9 @@ def plan(provider, model, stage, system, prompt, out_cap=None, search=False, tar
     total = n_in + cap + tool
     head = {}
     if lim.context:
-        head["context"] = 1.0 - total / lim.context
+        # Groq browser_search runs multi-turn internal loops whose cumulative tool tokens do not share one context window.
+        ctx_tokens = (n_in + cap) if (provider == "groq" and search) else total
+        head["context"] = 1.0 - ctx_tokens / lim.context
     if lim.tpm:
         used = max(tracker.tokens_last(provider, model, group=group),
                    tracker.used_from_headers(provider, model, lim.tpm, group=group) or 0)

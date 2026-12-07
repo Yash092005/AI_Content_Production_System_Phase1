@@ -8,6 +8,7 @@ from app.ai.base import ProvidersUnavailable, CapabilityUnavailable
 from app.ai.budget import Tracker
 from app.ai.health import Health
 from app.ai.router import Router
+from app.ai.pool import KeyPool
 from app.metrics.usage import UsageLog
 
 
@@ -228,6 +229,65 @@ class NvidiaFallbacks(RouterBase):
 
         self.assertEqual(len(g.calls), 1)
         self.assertEqual(len(q.calls), 1)
+        self.assertEqual(len(n.calls), 1)
+        self.assertIsNotNone(out)
+    def test_nvidia_dedicated_key_falls_back_to_shared_key(self):
+        g = H.Stub("gemini", default=lambda *args, **kwargs: H.api_error(429))
+        q = H.Stub("groq", search=True, default=lambda *args,
+                   **kwargs: H.api_error(429))
+
+        dedicated = H.Stub(
+            "nvidia",
+            key_id="nvidia-dedicated",
+            default=lambda *args, **kwargs: H.api_error(429),
+        )
+        shared = H.Stub(
+            "nvidia",
+            key_id="nvidia-shared",
+        )
+
+        n = KeyPool("nvidia", [dedicated, shared])
+        r = self.router(g, q, n)
+
+        out = r.generate(
+            "p" * 500,
+            system="s" * 500,
+            stage="qa",
+        )
+
+        self.assertEqual(len(dedicated.calls), 1)
+        self.assertEqual(len(shared.calls), 1)
+        self.assertIsNotNone(out)
+        self.assertTrue(
+            any("nvidia-dedicated" in event for event in r.events)
+        )
+
+    def test_grounding_and_keypool_allow_fallback_model_when_primary_model_unavailable_or_limited(self):
+        # Primary model hits quota on key1 and grounding is unavailable on primary model;
+        # fallback model in model_chain should still be tried on key1.
+        g = H.Stub("gemini", model="gemini-3.6-flash", chain=["gemini-3.6-flash", "gemini-2.5-flash"], key_id="k1",
+                   default=lambda stage, prompt, system, opts: H.api_error(429) if opts.get("model") == "gemini-3.6-flash" else "ok-fallback")
+        pool = KeyPool("gemini", [g])
+        q = H.Stub("groq", search=False, default=lambda stage, prompt, system, opts: H.api_error(429))
+        self.health.mark_grounding("gemini-3.6-flash", "k1", False)
+        r = self.router(pool, q)
+        out = r.generate("q", system="s", stage="research")
+        self.assertEqual(out, "ok-fallback")
+        self.assertEqual([c["opts"].get("model") for c in g.calls], ["gemini-2.5-flash"])
+
+    def test_nvidia_serves_large_generation_when_gemini_rpd_and_groq_tpd_exhausted(self):
+        g = H.Stub("gemini", model="gemini-3.6-flash", key_id="k1")
+        q = H.Stub("groq", model="openai/gpt-oss-120b", search=True)
+        n = H.Stub("nvidia", model="mistralai/mistral-large-4-1t-a52b")
+        # Exhaust Gemini RPD (16/20 -> 15% < 20% floor) and Groq TPD (205,764/200,000 -> -5%)
+        for _ in range(16):
+            self.tracker.reserve("gemini", "gemini-3.6-flash", 100, group="gemini:unverified")
+        self.tracker.reserve("groq", "openai/gpt-oss-120b", 205764, group="groq:unverified")
+        r = self.router(g, q, n)
+        # Large generation prompt (> 4000 tokens total) must fall back to NVIDIA instead of being rejected
+        out = r.generate("p" * 8000, system="s" * 2000, stage="generate", target_words=900)
+        self.assertEqual(len(g.calls), 0)
+        self.assertEqual(len(q.calls), 0)
         self.assertEqual(len(n.calls), 1)
         self.assertIsNotNone(out)
 

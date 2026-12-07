@@ -31,11 +31,13 @@ def apply_stage(states, stage, state):
     if not key:
         return states
     if state == "start":
-        states[key] = {"state": "active", "text": ACTIVE_TEXT.get(stage, "Working…")}
+        states[key] = {"state": "active",
+                       "text": ACTIVE_TEXT.get(stage, "Working…")}
     elif state == "done":
         # QA stays "active" until the pipeline finishes: a revise round may follow.
         keep = stage == "qa"
-        states[key] = {"state": "active" if keep else "done", "text": "Verdict received…" if keep else "Done"}
+        states[key] = {"state": "active" if keep else "done",
+                       "text": "Verdict received…" if keep else "Done"}
     elif state == "error":
         states[key] = {"state": "error", "text": "Failed"}
     return states
@@ -44,7 +46,8 @@ def apply_stage(states, stage, state):
 def finish_states(states, ok=True):
     for v in states.values():
         if v["state"] == "active":
-            v.update(state="done" if ok else "error", text="Done" if ok else "Failed")
+            v.update(state="done" if ok else "error",
+                     text="Done" if ok else "Failed")
     return states
 
 
@@ -87,6 +90,19 @@ def verdict_html(result):
             f'<div><h2>{html.escape(title)}</h2><p>{html.escape(str(sub))}</p></div></div>')
 
 
+def count_fallbacks(events):
+    """Count provider/key fallback transitions, excluding informational events."""
+    markers = (
+        "; trying the next route",
+        "; using ",
+        "; trying the next key",
+    )
+    return sum(
+        1 for event in (events or [])
+        if any(marker in str(event) for marker in markers)
+    )
+
+
 def stats_html(result):
     qa = result.get("qa") or {}
     rules = result.get("rules") or {}
@@ -96,7 +112,8 @@ def stats_html(result):
     items = [
         ("QA", qa.get("status", "—")), ("Revisions", result.get("revisions", 0)),
         ("Rules", f"{loaded}/{len(rules)}" if rules else "0"),
-        ("Fallbacks", len(result.get("fallbacks") or [])), ("Words", f"{words} / ~{target}" if target else words),
+        ("Fallbacks", count_fallbacks(result.get("fallbacks"))),
+        ("Words", f"{words} / ~{target}" if target else words),
         ("Read time", f"{max(1, round(words / 200))} min" if words else "—"),
     ]
     return '<div class="stats">' + "".join(
@@ -115,7 +132,8 @@ def checks_html(checks):
         for k, ok in (checks or {}).items())
 
 
-_SOURCE_LABEL = {"ai": "🤖 Predicted by AI", "heuristic": "🔤 Predicted from keywords", "user": "✏️ Set by you"}
+_SOURCE_LABEL = {"ai": "🤖 Predicted by AI",
+                 "heuristic": "🔤 Predicted from keywords", "user": "✏️ Set by you"}
 
 
 def framework_badge_html(strategy):
@@ -123,7 +141,8 @@ def framework_badge_html(strategy):
     if not strategy or strategy.get("framework") not in FRAMEWORKS:
         return ""
     fw = strategy["framework"]
-    src = "Chosen by you" if strategy.get("framework_source") == "user" else "Chosen by the router"
+    src = "Chosen by you" if strategy.get(
+        "framework_source") == "user" else "Chosen by the router"
     return (f'<div class="fwbar"><div class="fwbadge"><small>FRAMEWORK</small><b>{html.escape(fw)}</b></div>'
             f'<div><strong>{html.escape(FRAMEWORKS[fw]["expansion"])}</strong>'
             f'<span class="fwsrc">{src}</span>'
@@ -136,7 +155,8 @@ def strategy_table_html(strategy):
     rows = [(LABELS[k], strategy.get(k, "")) for k in
             ("content_type", "market_type", "audience", "relationship_stage", "user_intent", "jtbd", "objective", "framework")]
     rows.append(("Selection reason", strategy.get("framework_reason", "")))
-    body = "".join(f'<tr><th>{html.escape(str(k))}</th><td>{html.escape(str(v))}</td></tr>' for k, v in rows)
+    body = "".join(
+        f'<tr><th>{html.escape(str(k))}</th><td>{html.escape(str(v))}</td></tr>' for k, v in rows)
     src = _SOURCE_LABEL.get(strategy.get("source"), "")
     return f'<div class="muted" style="margin-bottom:.5rem">{src}</div><table class="stbl">{body}</table>'
 
@@ -162,14 +182,19 @@ def friendly_error(msg):
     elif quota:
         summary = "A provider rate limit or quota was reached."
     else:
-        summary = (m[:200] + "…") if len(m) > 200 else (m or "A pipeline step failed.")
+        summary = (
+            m[:200] + "…") if len(m) > 200 else (m or "A pipeline step failed.")
     if busy or quota:
-        tips.append("Wait a minute and click Run again. Finished steps such as research are reused, so only the failed step repeats.")
+        tips.append(
+            "Wait a minute and click Run again. Finished steps such as research are reused, so only the failed step repeats.")
     if busy:
-        tips.append("Set GEMINI_FALLBACK_MODEL in .env as a second Gemini model (run scripts/list_models.py to see your models).")
+        tips.append(
+            "Set GEMINI_FALLBACK_MODEL in .env as a second Gemini model (run scripts/list_models.py to see your models).")
     if budget:
-        tips.append("Choose a shorter content length. Groq's backup budget fits Short or Standard, not In-depth.")
-        tips.append("Or raise GROQ_TPM in .env, but only if your Groq plan allows more than 8000 tokens per minute.")
+        tips.append(
+            "Choose a shorter content length. Groq's backup budget fits Short or Standard, not In-depth.")
+        tips.append(
+            "Or raise GROQ_TPM in .env, but only if your Groq plan allows more than 8000 tokens per minute.")
     return {"summary": summary, "tips": tips, "raw": m}
 
 
@@ -313,7 +338,8 @@ def _chips(items, cls="chip"):
     return "".join(f'<span class="{cls}">{html.escape(str(x))}</span>' for x in items or [])
 
 
-_POV = {"we_you": "We + you", "you": "You (the reader)", "we": "We (the brand)", "third_person": "Third person", "mixed": "Mixed"}
+_POV = {"we_you": "We + you", "you": "You (the reader)", "we": "We (the brand)",
+        "third_person": "Third person", "mixed": "Mixed"}
 
 
 def reference_html(ref):
@@ -323,12 +349,17 @@ def reference_html(ref):
     if ref.get("error"):
         return f'<div class="warn-box">⚠️ {html.escape(str(ref["error"]))}</div>'
     p, st = ref["profile"], ref["stats"]
-    src = "Summarised by the AI" if ref.get("source") == "ai" else "Measured from the text (no AI summary)"
+    src = "Summarised by the AI" if ref.get(
+        "source") == "ai" else "Measured from the text (no AI summary)"
     cached = " · remembered from an earlier run" if ref.get("cached") else ""
-    pages = "".join(f'<li>{html.escape(pg.get("title") or pg["url"])}</li>' for pg in ref.get("pages", []))
-    rules = "".join(f"<li>{html.escape(r)}</li>" for r in p.get("content_rules", []) + p.get("do", []))
-    avoid = f'<div class="refrow"><b>Avoids</b><span>{_chips(p.get("terms_to_avoid"), "chip warn")}</span></div>' if p.get("terms_to_avoid") else ""
-    notes = "".join(f'<div class="muted">ℹ️ {html.escape(w)}</div>' for w in ref.get("warnings", []))
+    pages = "".join(
+        f'<li>{html.escape(pg.get("title") or pg["url"])}</li>' for pg in ref.get("pages", []))
+    rules = "".join(
+        f"<li>{html.escape(r)}</li>" for r in p.get("content_rules", []) + p.get("do", []))
+    avoid = f'<div class="refrow"><b>Avoids</b><span>{_chips(p.get("terms_to_avoid"), "chip warn")}</span></div>' if p.get(
+        "terms_to_avoid") else ""
+    notes = "".join(
+        f'<div class="muted">ℹ️ {html.escape(w)}</div>' for w in ref.get("warnings", []))
     return (
         f'<div class="refcard"><div class="refhead"><b>{html.escape(ref.get("host", ""))}</b>'
         f'<span class="muted">{src}{cached} · studied {html.escape(str(ref.get("fetched_at", "")))}</span></div>'
@@ -341,4 +372,3 @@ def reference_html(ref):
         f'<details><summary>Rules it follows</summary><ul>{rules or "<li>None found</li>"}</ul></details>'
         f'<details><summary>Pages studied ({len(ref.get("pages", []))})</summary><ul>{pages}</ul></details>{notes}'
         f'<div class="muted" style="margin-top:.4rem">This shapes HOW the content is written. Facts still come only from verified research.</div></div>')
-

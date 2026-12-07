@@ -25,7 +25,7 @@ The system combines research, content strategy, generation, revision, and qualit
 - Google Gemini API
 - Groq API
 - NVIDIA NIM API
-- Pandas, NumPy, Requests
+- Requests
 - python-dotenv
 - Pytest
 

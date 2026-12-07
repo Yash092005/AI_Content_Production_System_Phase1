@@ -90,7 +90,7 @@ def default_config():
         },
         "provider": {
             "mode": "auto",
-            "gemini_model": "gemini-3.5-flash",
+            "gemini_model": "gemini-3.6-flash",
             "gemini_fallback_model": "",
             # e.g. {"qa": "<model>"}: only models you have confirmed in AI Studio
             "gemini_stage_models": {},
@@ -106,6 +106,10 @@ def default_config():
             "groq_reasoning_effort": "low",
             "groq_tpm": 8000,
             "groq_revision_tpm": 6500,
+            "nvidia_model": "mistralai/mistral-large-4-1t-a52b",
+            "nvidia_tpm": 0,
+            "nvidia_revision_tpm": 0,
+            "nvidia_min_interval": 2.0,
             "gemini_min_interval": 6,
             "key_backup": True,
             "key_cooldown_seconds": 90,
@@ -122,6 +126,7 @@ def default_config():
             # all | groq | off  (see data/rules/profiles.json)
             "rules_scoping": "all",
             "groq_context": 131072, "groq_tpd": 200000, "groq_rpm": 30, "groq_rpd": 1000,
+            "nvidia_context": 131072, "nvidia_rpm": 0,
             "gemini_context": 1048576,
             # Gemini counts hidden thinking inside the output limit: this minimum is reserved up front
             "gemini_min_output_tokens": 8192,
@@ -172,9 +177,19 @@ ENV_MAP = {
     "GROQ_REASONING_EFFORT": ("provider.groq_reasoning_effort", lambda v: str(v).strip()),
     "GROQ_TPM": ("provider.groq_tpm", int),
     "GROQ_REVISION_TPM": ("provider.groq_revision_tpm", int),
+    "GROQ_TPD": ("budget.groq_tpd", int),
+    "GROQ_RPM": ("budget.groq_rpm", int),
+    "GROQ_RPD": ("budget.groq_rpd", int),
     "NVIDIA_MODEL": ("provider.nvidia_model", str),
     "NVIDIA_TPM": ("provider.nvidia_tpm", int),
+    "NVIDIA_REVISION_TPM": ("provider.nvidia_revision_tpm", int),
+    "NVIDIA_RPM": ("budget.nvidia_rpm", int),
+    "NVIDIA_MIN_INTERVAL": ("provider.nvidia_min_interval", float),
     "GEMINI_MIN_INTERVAL": ("provider.gemini_min_interval", float),
+    "GEMINI_GROUNDING_RETRY_HOURS": ("research.grounding_retry_hours", float),
+    "BUDGET_TARGET_HEADROOM": ("budget.target_headroom", float),
+    "BUDGET_FLOOR_HEADROOM": ("budget.floor_headroom", float),
+    "BUDGET_HARD_CEILING": ("budget.hard_ceiling", float),
 }
 
 
