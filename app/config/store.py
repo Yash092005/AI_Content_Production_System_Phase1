@@ -92,13 +92,25 @@ def ensure_initialized(env=None, path=None):
 
 def load_active(path=None, env=None):
     """(Settings, meta) for the active version. Never raises: a damaged store falls back to env-seeded defaults."""
+    env = os.environ if env is None else env
     try:
         ensure_initialized(env=env, path=path)
         n = active_version(path)
         d = get_version(n, path)
-        return Settings(d["config"], version=n), {k: d.get(k) for k in ("version", "created_at", "author", "note")}
+        cfg = d["config"]
+        # When only the initial system-seeded v1 exists (no admin edits yet), keep env var updates effective.
+        if n == 1 and d.get("author") == "system":
+            cfg = S.merge_defaults(cfg)
+            for name, (cpath, conv) in S.ENV_MAP.items():
+                raw = env.get(name)
+                if raw is None:
+                    continue
+                try:
+                    S.set_path(cfg, cpath, conv(raw))
+                except (TypeError, ValueError):
+                    pass
+        return Settings(cfg, version=n), {k: d.get(k) for k in ("version", "created_at", "author", "note")}
     except Exception:
-        env = os.environ if env is None else env
         return Settings(S.config_from_env(env), version=None), {"version": None, "created_at": None, "author": None,
                                                                   "note": "Configuration store unavailable; using defaults from .env"}
 

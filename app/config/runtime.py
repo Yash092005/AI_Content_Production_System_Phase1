@@ -28,13 +28,17 @@ def as_bool(v):
     return str(v).strip().lower() in ("1", "true", "on", "yes")
 
 
+_MISSING = object()
+
+
 def get(path, env=None, default=None, cast=None):
     """Value for a dotted config `path`.
-    Active settings always win. With none active: the env var `env` if set, else `default`."""
+    Active settings win when they define `path`. Otherwise: the env var `env` if set, else `default`."""
     s = _current.get()
     if s is not None:
-        val = s.get(path, default)
-        return cast(val) if cast and val is not None else val
+        val = s.get(path, _MISSING)
+        if val is not _MISSING:
+            return cast(val) if cast and val is not None else val
     if env:
         raw = os.getenv(env)
         if raw is not None:

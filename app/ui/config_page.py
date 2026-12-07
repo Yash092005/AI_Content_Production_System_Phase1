@@ -28,7 +28,8 @@ LOCKED_CHECKS = [
 LIST_PATHS = {"rules.mandatory_removals", "rules.restricted_phrases", "research.trusted_facts",
               "reference.allowed_domains", "reference.blocked_domains"}
 RULE_PATHS = {f"rules.{k}" for k in RULE_LABELS}
-JSON_PATHS = {"budget.gemini_limits", "provider.key_groups"}          # lists of entries, edited as JSON text
+# lists of entries, edited as JSON text
+JSON_PATHS = {"budget.gemini_limits", "provider.key_groups"}
 FLOAT_PATHS = {"qa.min_length_ratio", "provider.gemini_min_interval", "budget.target_headroom", "budget.floor_headroom",
                "budget.hard_ceiling"}
 
@@ -75,7 +76,8 @@ def collect(ss, base=None):
             try:
                 v = json.loads(str(v) or "[]")
             except ValueError:
-                v = str(v)            # kept as text so the validation can say it is not valid JSON
+                # kept as text so the validation can say it is not valid JSON
+                v = str(v)
         elif path in FLOAT_PATHS:
             v = float(v)
         S.set_path(cfg, path, v)
@@ -352,7 +354,8 @@ def _usage_panel(ss):
         st.dataframe([{"Model": g["model"], "Key": g["key"], "Gemini web grounding": g["state"], "Remembered (h)": g["hours_left"]}
                       for g in snap["grounding"]], hide_index=True, use_container_width=True)
     else:
-        st.caption("Gemini web grounding has not been tried yet (it is never assumed).")
+        st.caption(
+            "Gemini web grounding has not been tried yet (it is never assumed).")
     summary = LOG.summary()
     if summary["calls"]:
         st.caption(f"{summary['calls']} calls recorded since the last restart, about {summary['tokens']:,} tokens "
@@ -364,7 +367,7 @@ def _usage_panel(ss):
                      for k, v in summary["by_stage"].items()], hide_index=True, use_container_width=True)
         with st.expander("Recent calls"):
             st.dataframe([{k: r.get(k) for k in ("provider", "model", "stage", "ok", "est_in", "prompt_tokens", "completion_tokens",
-                                                "cached_tokens", "out_cap", "duration_s", "error")} for r in LOG.rows(25)][::-1],
+                                                 "cached_tokens", "out_cap", "duration_s", "error")} for r in LOG.rows(25)][::-1],
                          hide_index=True, use_container_width=True)
         st.download_button("⬇ Export usage log (JSON)", __import__("json").dumps(LOG.rows(), indent=1),
                            file_name="usage-log.json", mime="application/json")
@@ -378,7 +381,7 @@ def _usage_panel(ss):
                   if (LOG.tool_overhead_p90('groq', 'research') or LOG.tool_overhead_p90('groq', 'research_blueprint')) is not None
                   else "not measured yet (reserving the provisional amount)."))
     if st.button("Forget provider memory", help="Clears cooldowns, the Gemini grounding memory and learned ceilings. "
-                                                  "Use it after changing keys or billing."):
+                 "Use it after changing keys or billing."):
         HEALTH.reset()
         TRACKER.reset()
         st.success("Provider memory cleared.")
@@ -390,9 +393,11 @@ def _quota_panel(cfg_now):
     from app.ai import budget
     from app.ai.keys import OPTIONAL_PURPOSES, PURPOSES, dedicated_keys, fingerprint, keys_for, stage_model_env_found
     from app.ai.quota import GROUPS
-    st.markdown("##### Quota groups (which project / organisation each key counts against)")
+    st.markdown(
+        "##### Quota groups (which project / organisation each key counts against)")
     rows, per_provider = [], {"gemini": 0, "groq": 0}
-    model = str(S.get_path(cfg_now, "provider.gemini_model") or "gemini-3.6-flash")
+    model = str(S.get_path(cfg_now, "provider.gemini_model")
+                or "gemini-3.6-flash")
     for prov in ("gemini", "groq"):
         uses = {}
         for purpose in (*PURPOSES, *OPTIONAL_PURPOSES):
@@ -403,7 +408,8 @@ def _quota_panel(cfg_now):
         for snap in GROUPS.snapshot(prov, list(uses)):
             lim = budget.limits_for(prov, model if prov == "gemini" else str(S.get_path(cfg_now, "provider.groq_model") or ""),
                                     f"{prov}:{snap['group']}")
-            text = ", ".join(f"{n} {v}" for n, v in (("RPM", lim.rpm), ("TPM", lim.tpm), ("RPD", lim.rpd)) if v) or "unknown (learned from limit errors)"
+            text = ", ".join(f"{n} {v}" for n, v in (("RPM", lim.rpm), ("TPM", lim.tpm), (
+                "RPD", lim.rpd)) if v) or "unknown (learned from limit errors)"
             rows.append({"Provider": prov, "Key": snap["key"], "Used for": ", ".join(uses[snap["key"]]), "Quota group": snap["group"],
                          "How known": snap["status"], "Limits applied": f"{text} [{lim.source or 'n/a'}]"})
             per_provider[prov] += 1 if snap["status"] == "unverified" else 0
@@ -417,7 +423,8 @@ def _quota_panel(cfg_now):
         st.warning(note)
     found = stage_model_env_found()
     if found:
-        applied = str(S.get_path(cfg_now, "provider.gemini_stage_models_env")) == "apply"
+        applied = str(S.get_path(
+            cfg_now, "provider.gemini_stage_models_env")) == "apply"
         st.caption("Per-stage model variables found in the environment: " + ", ".join(f"{k}={v}" for k, v in found)
                    + (" (applied)." if applied else " (preserved, not applied: the setting says ignore, as the deployed code always did)."))
 
@@ -433,8 +440,15 @@ def _tab_maintenance(ss, cfg_now, meta):
     st.info("Keys only add capacity when they come from **different Google projects** (Gemini) or **different Groq organisations**. "
             "Gemini applies its limits per project and Groq per organisation, not per key, so several keys from one account share a single quota.")
     key_rows, key_warnings = health.key_overview(cfg_now)
-    st.dataframe([{"Purpose": r["label"], "Gemini": health.key_text(r["gemini"]), "Groq": health.key_text(r["groq"])} for r in key_rows],
-                 hide_index=True, use_container_width=True)
+    st.dataframe([
+        {
+            "Purpose": r["label"],
+            "Gemini": health.key_text(r["gemini"]),
+            "Groq": health.key_text(r["groq"]),
+            "NVIDIA": health.key_text(r["nvidia"]),
+        }
+        for r in key_rows
+    ], hide_index=True, use_container_width=True)
     for w in key_warnings:
         st.warning(w)
     st.caption("Set keys in .env or your host's secrets: GEMINI_API_KEY_CONTEXT, _RESEARCH, _GENERATION, _QA (and the same for GROQ_API_KEY). "

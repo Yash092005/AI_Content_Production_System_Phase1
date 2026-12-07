@@ -15,8 +15,10 @@ def reset_cooling():
         _COOLING.clear()
 
 
-def _cooling_until(provider, key_id):
+def _cooling_until(provider, key_id, model=None):
     with _LOCK:
+        if model:
+            return max(_COOLING.get((provider, key_id, model), 0.0), _COOLING.get((provider, key_id), 0.0))
         return _COOLING.get((provider, key_id), 0.0)
 
 
@@ -61,9 +63,9 @@ class KeyPool:
         """The keys in the order generate() would try them: ready keys in their configured order, resting keys last."""
         return self._order()
 
-    def key_rest(self, client):
-        """Seconds this key still rests after hitting its limit (0 = ready)."""
-        return max(0.0, _cooling_until(self.provider, client.key_id) - self.clock())
+    def key_rest(self, client, model=None):
+        """Seconds this key (or key+model) still rests after hitting its limit (0 = ready)."""
+        return max(0.0, _cooling_until(self.provider, client.key_id, model) - self.clock())
 
     def call_member(self, c, prompt, system=None, stage=None, **opts):
         """Run ONE key of the pool with the same cooldown bookkeeping generate() does (used by the router, which chooses the key)."""
@@ -73,8 +75,10 @@ class KeyPool:
             raise
         except Exception as e:
             if is_quota_error(e):
+                model = opts.get("model")
+                cool_key = (self.provider, c.key_id, model) if model else (self.provider, c.key_id)
                 with _LOCK:
-                    _COOLING[(self.provider, c.key_id)] = self.clock() + self.cooldown
+                    _COOLING[cool_key] = self.clock() + self.cooldown
                 self.events.append(f"{self.provider} key {c.key_id} hit its limit at '{stage}'")
             raise
 
@@ -103,4 +107,6 @@ class KeyPool:
                     msg += "; trying the next key"
                     print(f"[keys] {msg}", flush=True)
                 self.events.append(msg)
-        raise last
+        if last is not None:
+            raise last
+        raise RuntimeError(f"No {self.provider} clients configured in key pool")

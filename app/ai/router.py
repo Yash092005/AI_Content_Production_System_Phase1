@@ -27,9 +27,12 @@ class Candidate:
     provider: str
     client: object       # ONE key's client
     model: str
-    mode: str            # 'plain' | 'search' (Groq browser_search) | 'grounded' (Gemini) | 'degraded' (no search, flagged)
-    probe: bool = False  # grounded route whose availability is not confirmed yet (tried once, then remembered)
-    pool: object = None  # the key pool this key belongs to (None when the provider has a single key)
+    # 'plain' | 'search' (Groq browser_search) | 'grounded' (Gemini) | 'degraded' (no search, flagged)
+    mode: str
+    # grounded route whose availability is not confirmed yet (tried once, then remembered)
+    probe: bool = False
+    # the key pool this key belongs to (None when the provider has a single key)
+    pool: object = None
     key: str = "?"
     group: str = ""
 
@@ -50,8 +53,8 @@ class Router:
     name = "router"
     live = True
 
-    def __init__(self, gemini, groq, health=None, tracker=None, usage=None, sleep=time.sleep, groups=None):
-        self.gemini, self.groq = gemini, groq
+    def __init__(self, gemini, groq, health=None, tracker=None, usage=None, sleep=time.sleep, groups=None, nvidia=None):
+        self.gemini, self.groq, self.nvidia = gemini, groq, nvidia
         self.health = health or HEALTH
         self.tracker = tracker or budget.TRACKER
         self.usage = usage or LOG
@@ -84,17 +87,28 @@ class Router:
             return "off"
         states = []
         for c in _members(self.gemini):
-            chain = c.model_chain(stage) if hasattr(c, "model_chain") else [getattr(c, "model", "")]
-            for m in chain[:1]:
-                states.append(self.health.grounding_state(m, getattr(c, "key_id", "?")))
+            chain = c.model_chain(stage) if hasattr(
+                c, "model_chain") else [getattr(c, "model", "")]
+            for m in chain:
+                states.append(self.health.grounding_state(
+                    m, getattr(c, "key_id", "?")))
         if "available" in states or (grounding_policy() == "yes" and "unavailable" not in states):
             return "available"
         return "unknown" if "unknown" in states else "unavailable"
 
     def _keys(self, provider):
-        side = self.gemini if provider == "gemini" else self.groq
+        side = {
+            "gemini": self.gemini,
+            "groq": self.groq,
+            "nvidia": self.nvidia,
+        }.get(provider)
+
+        if side is None:
+            return None, []
+
         if isinstance(side, KeyPool):
             return side, list(side.members())
+
         return None, [side]
 
     def _expand(self, provider, stage, mode, probe=False, first_model_only=False):
@@ -104,9 +118,11 @@ class Router:
         chains = []
         for k in keys:
             if provider == "gemini":
-                chain = k.model_chain(stage) if hasattr(k, "model_chain") else [getattr(k, "model", "")]
+                chain = k.model_chain(stage) if hasattr(
+                    k, "model_chain") else [getattr(k, "model", "")]
             else:
-                chain = [k.model_for(stage) if hasattr(k, "model_for") else getattr(k, "model", "")]
+                chain = [k.model_for(stage) if hasattr(
+                    k, "model_for") else getattr(k, "model", "")]
             chains.append(chain[:1] if first_model_only else chain)
         out = []
         for i in range(max((len(c) for c in chains), default=0)):
@@ -119,20 +135,28 @@ class Router:
 
     def candidates(self, stage):
         if stage not in SEARCH_STAGES:
-            return self._expand("gemini", stage, "plain") + self._expand("groq", stage, "plain")
+            return (
+                self._expand("gemini", stage, "plain")
+                + self._expand("groq", stage, "plain")
+                + self._expand("nvidia", stage, "plain")
+            )
         state = self.grounding_overall(stage)
         groq_search = bool(getattr(self.groq, "grounded_research", False))
         out = []
         if state == "available":
-            out += self._expand("gemini", stage, "grounded", first_model_only=True)
+            out += [c for c in self._expand("gemini", stage, "grounded")
+                    if self.health.grounding_state(c.model, c.key) != "unavailable"]
         if groq_search:
             out += self._expand("groq", stage, "search")
-        if state == "unknown":                   # one probe per key and model, remembered either way; never before a confirmed route
-            out += self._expand("gemini", stage, "grounded", probe=True, first_model_only=True)
+        # one probe per key and model, remembered either way; never before a confirmed route
+        if state == "unknown":
+            out += [c for c in self._expand("gemini", stage, "grounded", probe=True)
+                    if self.health.grounding_state(c.model, c.key) == "unknown"]
         # degraded routes (no search): last resort, always flagged UNVERIFIED
-        out += self._expand("gemini", stage, "degraded", first_model_only=True)
+        out += self._expand("gemini", stage, "degraded")
         if not groq_search:
             out += self._expand("groq", stage, "degraded")
+        out += self._expand("nvidia", stage, "degraded")
         return out
 
     def _scope(self, cand):
@@ -140,9 +164,10 @@ class Router:
 
     def _rest(self, cand):
         """Seconds this key (or its verified quota group) still rests (0 = usable)."""
-        rest = self.health.cooling(cand.provider, cand.model, self._scope(cand))
+        rest = self.health.cooling(
+            cand.provider, cand.model, self._scope(cand))
         if cand.pool is not None:
-            rest = max(rest, cand.pool.key_rest(cand.client))
+            rest = max(rest, cand.pool.key_rest(cand.client, cand.model))
         return rest
 
     @staticmethod
@@ -160,14 +185,16 @@ class Router:
         for cand in self.candidates(stage):
             if cand.mode == "degraded" or self._rest(cand) > 0:
                 continue
-            p = self._plan(cand, stage, system, prompt, target_words, groq_system=groq_system)
+            p = self._plan(cand, stage, system, prompt,
+                           target_words, groq_system=groq_system)
             return {"fits": p.fits(pol.target), "candidate": cand.label, "plan": p}
         return {"fits": False, "candidate": None, "plan": None}
 
     # ---- generate ----------------------------------------------------------------------------------------------
     def generate(self, prompt, system=None, stage=None, target_words=None, alt_prompts=None, groq_system=None, **ignored):
         pol = budget.policy()
-        variants = [prompt] + [a for a in (alt_prompts or []) if a and a != prompt]
+        variants = [prompt] + \
+            [a for a in (alt_prompts or []) if a and a != prompt]
         reasons, shortfalls, failed, quota_fails = [], [], set(), []
         # Pass 1: proper routes only (a search stage keeps its search). We wait for a busy per-minute window rather than give
         # up web evidence. Pass 2 adds unconfirmed grounding probes. Pass 3: degraded, flagged routes.
@@ -179,19 +206,23 @@ class Router:
                                                      allow_probe, allow_degraded, failed):
                         if cand.label in failed or self._rest(cand) > 0:
                             continue          # an earlier failure in this very request may have rested this key's whole group
-                        out = self._attempt(cand, plan, text, self._sys(cand, system, groq_system), stage, reasons, quota_fails)
+                        out = self._attempt(cand, plan, text, self._sys(
+                            cand, system, groq_system), stage, reasons, quota_fails)
                         if out is not None:
                             return out
                         failed.add(cand.label)
-                wait = min((p.wait_s for p in shortfalls if p.wait_s), default=0)
+                wait = min(
+                    (p.wait_s for p in shortfalls if p.wait_s), default=0)
                 if wait and not waited and not allow_probe and wait <= pol.max_wait:
                     waited = True
-                    self.events.append(f"waiting {int(wait)}s for the per-minute window before '{stage}'")
+                    self.events.append(
+                        f"waiting {int(wait)}s for the per-minute window before '{stage}'")
                     self.sleep(wait)
                     shortfalls.clear()
                     continue
                 break
-        raise ProvidersUnavailable(stage, reasons or self._shortfall_reasons(shortfalls), self._retry_after(stage))
+        raise ProvidersUnavailable(stage, reasons or self._shortfall_reasons(
+            shortfalls), self._retry_after(stage))
 
     def _eligible(self, stage, system, text, words, pol, shortfalls, groq_system=None, allow_probe=True,
                   allow_degraded=False, failed=()):
@@ -203,12 +234,14 @@ class Router:
                 continue
             if (cand.probe and not allow_probe) or (cand.mode == "degraded" and not allow_degraded):
                 continue
-            plan = self._plan(cand, stage, system, text, words, groq_system=groq_system)
+            plan = self._plan(cand, stage, system, text,
+                              words, groq_system=groq_system)
             planned.append((cand, plan))
             if not plan.fits(pol.floor) and cand.mode != "degraded":
                 shortfalls.append(plan)
         return [(c, p) for c, p in planned if p.fits(pol.target)] + \
-               [(c, p) for c, p in planned if not p.fits(pol.target) and p.fits(pol.floor)]
+               [(c, p) for c, p in planned if not p.fits(
+                   pol.target) and p.fits(pol.floor)]
 
     def _call(self, cand, text, system, stage, opts):
         if cand.pool is not None:
@@ -216,16 +249,20 @@ class Router:
         return cand.client.generate(text, system=system, stage=stage, **opts)
 
     def _attempt(self, cand, plan, text, system, stage, reasons, quota_fails):
-        opts = {"max_tokens": plan.out_cap, "planned": True, "model": cand.model}
+        opts = {"max_tokens": plan.out_cap,
+                "planned": True, "model": cand.model}
         if cand.provider == "gemini" and stage in SEARCH_STAGES:
             opts["grounded"] = cand.mode == "grounded"
         try:
             out = self._call(cand, text, system, stage, opts)
             if not out or not str(out).strip():
-                raise EmptyResponseError(f"{cand.provider} returned an empty reply")
+                raise EmptyResponseError(
+                    f"{cand.provider} returned an empty reply")
         except Exception as e:
-            info = self.health.note_error(cand.provider, cand.model, e, self._scope(cand))
-            if info["kind"] == "client":          # bad request / key problem: another provider would not fix it
+            info = self.health.note_error(
+                cand.provider, cand.model, e, self._scope(cand))
+            # bad request / key problem: another provider would not fix it
+            if info["kind"] == "client":
                 raise
             if info["kind"] in ("rpm", "daily") and cand.mode != "grounded":
                 quota_fails.append(cand)
@@ -235,15 +272,18 @@ class Router:
             self.events.append(msg)
             return None
         self.health.note_success(cand.provider, cand.model, self._scope(cand))
-        for earlier in quota_fails:                # this key worked right after another one was limited: they do not share a quota
+        # this key worked right after another one was limited: they do not share a quota
+        for earlier in quota_fails:
             if earlier.provider == cand.provider and earlier.model == cand.model and earlier.key != cand.key:
                 self.groups.separate(cand.provider, earlier.key, cand.key)
-                self.events.append(f"{cand.provider} keys {earlier.key} and {cand.key} behaved independently: tracked as separate quota groups")
+                self.events.append(
+                    f"{cand.provider} keys {earlier.key} and {cand.key} behaved independently: tracked as separate quota groups")
         quota_fails.clear()
-        if cand.mode == "degraded" and cand.provider == "groq" and stage in SEARCH_STAGES:
+        if cand.mode == "degraded" and cand.provider in ("groq", "nvidia") and stage in SEARCH_STAGES:
             out += UNGROUNDED_NOTE
         if cand.mode == "degraded":
-            self.events.append(f"{stage}: served by {cand.label} WITHOUT web search (flagged UNVERIFIED)")
+            self.events.append(
+                f"{stage}: served by {cand.label} WITHOUT web search (flagged UNVERIFIED)")
         return out
 
     def _shortfall_reasons(self, plans):

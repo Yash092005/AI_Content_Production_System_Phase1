@@ -144,6 +144,45 @@ def FRAMEWORKS_STAGES(strategy):
 SOURCE_CAP = 12000  # characters of the existing page passed to the model
 
 
+def _is_explicit_fiction_request(request):
+    """Recognize explicit creative-fiction requests without bypassing factual work."""
+    text = str(request or "").lower()
+
+    fiction_signals = (
+        r"\bfiction(?:al)?\b",
+        r"\bshort story\b",
+        r"\bstory\b",
+        r"\bfable\b",
+        r"\bfairy tale\b",
+        r"\bimaginary\b",
+        r"\bmake[- ]believe\b",
+        r"\bcreative writing\b",
+        r"\bkalpanik\b",
+        r"\bkahani\b",
+        r"\bkalpnik\b",
+        r"\bkalpana\b",
+    )
+
+    factual_signals = (
+        r"\bbased on real events?\b",
+        r"\bbased on true events?\b",
+        r"\bbased on real historical events?\b",
+        r"\bhistorically accurate\b",
+        r"\bfactual(?:ly)?\b",
+        r"\bresearch\b",
+        r"\bverify\b",
+        r"\bverified facts?\b",
+        r"\binclude real (?:dates|statistics|facts|people)\b",
+        r"\btrue story\b",
+        r"\brealistic historical\b",
+    )
+
+    if any(re.search(pattern, text) for pattern in factual_signals):
+        return False
+
+    return any(re.search(pattern, text) for pattern in fiction_signals)
+
+
 def _is_pass(verdict):
     """Tolerates formatting like '**PASS**' or 'PASS.' from the model."""
     return re.sub(r"^[^A-Za-z]+", "", verdict or "").upper().startswith("PASS")
@@ -582,6 +621,7 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
     if mode == "Revamp":
         task_constraints = "\n".join(x for x in (
             task_constraints, REVAMP_REMINDER) if x)
+
     def source_block(text):
         return f"\nSOURCE PAGE (existing content to revamp):\n{text}\n" if text else ""
     src_block = source_block(source)
@@ -635,8 +675,27 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
                 f"[pipeline] reference: not used -> {(ref_info or {}).get('error')}", flush=True)
     ref_fail_note = [f"The reference website was not used: {(ref_info or {}).get('error') or 'it could not be studied'}. "
                      "The content was written without it."] if ref_info is not None and ref_used is None else []
+    # Fiction bypass is allowed only for explicitly fictional, source-free New Content.
+    # extra_facts already includes configured trusted facts at this point.
+    fictional_only = (
+        mode == "New Content"
+        and _is_explicit_fiction_request(request)
+        and not source
+        and not str(reference_url or "").strip()
+        and reference is None
+        and not extra_facts
+    )
+    if fictional_only:
+        print(
+            "[pipeline] creative-fiction path: research and evidence expansion skipped", flush=True)
+        strat_note = ""
+        strat_block = ""
+        strat_c = ""
+        len_block = ""
+        len_c = ""
     notify("rules", "done")
-    system = build_system_prompt(rules, task_constraints)      # the full documents
+    system = build_system_prompt(
+        rules, task_constraints)      # the full documents
     scoping = rules_scoping_mode()
     _sys_cache = {}
 
@@ -645,14 +704,16 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
         if scoping != "all":
             return system
         if stage not in _sys_cache:
-            _sys_cache[stage] = build_stage_system_prompt(rules, task_constraints, stage, scoped=True)
+            _sys_cache[stage] = build_stage_system_prompt(
+                rules, task_constraints, stage, scoped=True)
         return _sys_cache[stage]
 
     def groq_system_for(stage):
         """A narrower excerpt used only when the call goes to Groq (tight limits); None = same text as system_for."""
         if scoping == "off":
             return None
-        text = build_stage_system_prompt(rules, task_constraints, stage, scoped=True)
+        text = build_stage_system_prompt(
+            rules, task_constraints, stage, scoped=True)
         return text if text != system_for(stage) else None
 
     cache_on = runtime.get_bool(
@@ -667,14 +728,16 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
     def call(stage, prompt, system_override=None, words=None):
         t0 = time.time()
         client = client_for(stage)
-        effective_system = system_for(stage) if system_override is None else system_override
+        effective_system = system_for(
+            stage) if system_override is None else system_override
         # Cache real model outputs, so a rerun after a failure resumes instead of re-spending quota. A copy is kept in
         # memory too (stage_cache, owned by the caller), so resuming works even when the disk is wiped by a restart.
         key = hashlib.sha256(
             f"{stage}\n{effective_system}\n{prompt}".encode()).hexdigest()
         cached = cache_dir / f"{stage}_{key[:24]}.txt"
         if cache_on and client.live and stage_cache is not None and key in stage_cache:
-            print(f"[pipeline] {stage}: reused saved result (no API call)", flush=True)
+            print(
+                f"[pipeline] {stage}: reused saved result (no API call)", flush=True)
             notify(stage, "start")
             notify(stage, "done")
             return stage_cache[key]
@@ -687,14 +750,17 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
         print(f"[pipeline] {stage}: started...", flush=True)
         notify(stage, "start")
         try:
-            if hasattr(client, "preview"):      # routed client: it plans tokens/limits and picks the provider
+            # routed client: it plans tokens/limits and picks the provider
+            if hasattr(client, "preview"):
                 extra = {"target_words": words or (tw if stage in ("research", "research_blueprint", "blueprint", "generate", "revise") else None),
                          "alt_prompts": list(getattr(prompt, "alternatives", ()) or ())}
                 if system_override is None:
                     extra["groq_system"] = groq_system_for(stage)
-                out = client.generate(str(prompt), system=effective_system, stage=stage, **extra)
+                out = client.generate(
+                    str(prompt), system=effective_system, stage=stage, **extra)
             else:
-                out = client.generate(prompt, system=effective_system, stage=stage)
+                out = client.generate(
+                    prompt, system=effective_system, stage=stage)
             # A provider can technically return HTTP 200 with an empty content
             # field. Never treat that as a successful generation/revision and
             # never cache an empty answer. The caller can then fail safely or
@@ -748,9 +814,24 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
                                      groq_system=groq_system_for("research_blueprint"))
         use_merged = pv["fits"]
         head = f"{pv['plan'].min_headroom:.0%}" if pv.get("plan") else "n/a"
-        print(f"[pipeline] research route: {'merged' if use_merged else 'split'} (preferred {pv.get('candidate')}, headroom {head})", flush=True)
+        print(
+            f"[pipeline] research route: {'merged' if use_merged else 'split'} (preferred {pv.get('candidate')}, headroom {head})", flush=True)
     split = routed and not use_merged
-    if use_merged:  # research + blueprint in ONE call
+    if fictional_only:
+        notes = "Explicit creative-fiction request; factual research is not required."
+        raw_text_holder[0] = ""
+        blueprint = {
+            "sections": [],
+            "required_information": [],
+            "claims_to_verify": [],
+            "verified_claims": [],
+            "needs_input": [],
+            "research_notes": notes,
+            "fictional_content": True,
+        }
+        print("[pipeline] local creative blueprint created", flush=True)
+
+    elif use_merged:  # research + blueprint in ONE call
         raw = call("research_blueprint", merged_prompt(source))
         raw_text_holder[0] = raw
         blueprint = _parse_json(raw)
@@ -765,21 +846,26 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
                 # The page is too large for the preferred (small-limit) search route: a large-context model lists every fact
                 # of it verbatim and a deterministic check re-adds anything with a number it missed. No evidence is dropped.
                 try:
-                    res = build_digest(source, call("extract", extraction_prompt(source), system_override=""))
-                    digest_report.update(res.report, accepted=res.ok, reasons=res.reasons)
+                    res = build_digest(source, call(
+                        "extract", extraction_prompt(source), system_override=""))
+                    digest_report.update(
+                        res.report, accepted=res.ok, reasons=res.reasons)
                     if res.ok:
                         block = digest_block(res.text)
                         print(f"[pipeline] source page condensed to a verified verbatim digest ({len(source)} -> {len(res.text)} chars; "
                               f"{res.report['kept_by_check']} units kept by the fact check, "
                               f"{res.report['model_lines_dropped_not_in_page']} model line(s) dropped as not in the page)", flush=True)
                     else:
-                        print(f"[pipeline] source digest rejected ({'; '.join(res.reasons)}): the full page is used instead", flush=True)
+                        print(
+                            f"[pipeline] source digest rejected ({'; '.join(res.reasons)}): the full page is used instead", flush=True)
                 except Exception as e:      # extraction is an optimisation: fall back to the page itself
-                    print(f"[pipeline] extract: skipped -> {str(e)[:120]}", flush=True)
+                    print(
+                        f"[pipeline] extract: skipped -> {str(e)[:120]}", flush=True)
         research_raw = call("research", research_json_prompt(block))
         raw_text_holder[0] = research_raw
         research_json = _parse_json(research_raw)
-        notes = research_json.get("research_notes", research_raw) if isinstance(research_json, dict) else research_raw
+        notes = research_json.get("research_notes", research_raw) if isinstance(
+            research_json, dict) else research_raw
         blueprint = _parse_json(call("blueprint", (
             f"Mode: {mode}\nTask: {request}\n{layout_prompt(strategy['content_type'], length, mode)}\n"
             f"Research (JSON: verified claims, claims to verify, notes):\n{research_raw}\n{src_block}"
@@ -790,7 +876,8 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
         if isinstance(blueprint, dict) and isinstance(research_json, dict):
             for k in ("verified_claims", "claims_to_verify", "needs_input"):
                 if not blueprint.get(k) and research_json.get(k):
-                    blueprint[k] = research_json[k]      # never lose what the research found
+                    # never lose what the research found
+                    blueprint[k] = research_json[k]
     else:
         notes = call("research", f"Mode: {mode}\nTask: {request}{strat_note}{layout_prompt(strategy['content_type'], length, mode)}{src_block}\nResearch what is needed and list "
                      f"sources. Mark anything you cannot verify as UNVERIFIED.")
@@ -811,7 +898,7 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
         if source_sections:
             blueprint["sections"] = source_sections
 
-    if mode == "New Content":
+    if mode == "New Content" and not fictional_only:
         blueprint = _normalize_new_content_sections(
             blueprint, strategy["content_type"], length)
 
@@ -835,7 +922,7 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
     # expansion search before generation. The expansion returns only additional
     # evidence; the existing blueprint structure remains authoritative.
     evidence_sufficiency = {"status": "not_applicable"}
-    if mode == "New Content" and length in ("Short", "Standard", "In-depth"):
+    if mode == "New Content" and length in ("Short", "Standard", "In-depth") and not fictional_only:
         target = int(length_info(
             "", length, strategy["content_type"], mode)[0]["target"])
         recommended = recommended_claims(target)
@@ -901,6 +988,8 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
             except Exception as e:
                 evidence_sufficiency["expansion_attempted"] = True
                 evidence_sufficiency["expansion_error"] = str(e)
+                evidence_sufficiency["expansion_status"] = "failed"
+                evidence_sufficiency["continuation"] = "restricted"
     blueprint["evidence_sufficiency"] = evidence_sufficiency
 
     # In New Content mode, brand/commercial setup fields are optional. They must not
@@ -968,6 +1057,18 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
         "Do not include internal source placeholders such as [source_url] or [source 1]."
     )
 
+    if fictional_only:
+        revision_system = (
+            "You are revising explicitly fictional creative content. "
+            "Return only the complete revised content. "
+            "Fictional characters, events, dialogue, settings and emotions may be invented. "
+            "Do not present invented events as real-world facts. "
+            "Preserve the user's requested language, format, number of points and line structure exactly. "
+            "Do not add headings or extra sections unless requested. "
+            "Respect governing rules and mandatory removals. "
+            "Do not include internal source placeholders."
+        )
+
     generation_guard = (
         layout_prompt(strategy['content_type'], length, mode) +
         "\nGENERATION EVIDENCE GATE (NON-NEGOTIABLE):\n"
@@ -1002,12 +1103,28 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
         + f"UNVERIFIED CLAIMS (DO NOT USE AS FACTS): {json.dumps(unverified, ensure_ascii=False)}\n"
         + f"MISSING/OPTIONAL BUSINESS INFO (DO NOT INVENT): {json.dumps(missing_info, ensure_ascii=False)}\n"
     )
+    if fictional_only:
+        generation_guard = (
+            "\nCREATIVE FICTION MODE:\n"
+            "This request is explicitly fictional. Invent characters, events, dialogue, "
+            "emotions, settings and story details as needed.\n"
+            "Do not restrict fictional story elements to VERIFIED CLAIMS.\n"
+            "Do not present invented events as real-world facts or claim that the story is true.\n"
+            "Follow the user's requested language, format, number of points, and line structure exactly.\n"
+            "If the user requests numbered single-line pointers, produce exactly that number "
+            "of concise numbered lines, one line per point.\n"
+            "Do not add an introduction, conclusion, FAQ, headings or explanations unless requested.\n"
+            "Respect all governing rules and mandatory removals.\n"
+        )
     # Generation must not resend bulky research notes, raw source-page dispositions, or parser metadata.
     # Those fields are useful for audit/debugging, but they consume Groq TPM and can crowd out the actual
     # evidence boundary.  Give the writer only the compact blueprint fields it needs to write safely.
     generation_blueprint = {
         "mode": mode,
-        "layout_guidance": layout_spec(strategy['content_type'], length, mode),
+        "layout_guidance": (
+            "Follow the user's requested format exactly."
+            if fictional_only else layout_spec(strategy['content_type'], length, mode)
+        ),
         "request": request,
         "sections": blueprint.get("sections", []),
         "required_information": blueprint.get("required_information", []),
@@ -1020,7 +1137,7 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
     generation_blueprint_text = _compact(json.dumps(
         generation_blueprint, ensure_ascii=False), 10000)
     section_heading_guard = ""
-    if mode == "New Content":
+    if mode == "New Content" and not fictional_only:
         section_heading_guard = (
             "\nNEW CONTENT SECTION CONTRACT — REQUIRED.\n"
             "The final draft must visibly cover every Blueprint section below in this order. Use the exact section names as headings. "
@@ -1052,7 +1169,10 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
     # redundant metadata/instructions in progressively leaner builders.
     compact_blueprint = json.dumps({
         "mode": mode,
-        "layout_guidance": layout_spec(strategy['content_type'], length, mode),
+        "layout_guidance": (
+            "Follow the user's requested format exactly."
+            if fictional_only else layout_spec(strategy['content_type'], length, mode)
+        ),
         "request": request,
         "sections": blueprint.get("sections", []),
     }, ensure_ascii=False)
@@ -1078,6 +1198,15 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
                     section in enumerate(blueprint.get("sections", [])))
         + "\n"
     )
+    if fictional_only:
+        guard_compact = (
+            "\nCREATIVE FICTION: Invent fictional characters, events, dialogue and emotions freely. "
+            "Do not restrict story details to verified claims. Do not present fiction as real. "
+            "Follow the requested language, format, count and line structure exactly. "
+            "No extra introduction, conclusion or headings unless requested. "
+            "Respect governing rules and mandatory removals.\n"
+        )
+        compact_sections = ""
     gen_prompt_compact = (
         f"Mode: {mode}\nTask: {request}\nBlueprint: {compact_blueprint}\n"
         f"{strat_c}{len_c}{guard_compact}{compact_sections}"
@@ -1091,11 +1220,22 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
         "Do not output internal source placeholders.\n"
         f"VERIFIED CLAIMS: {evidence_compact}\n"
     )
+    if fictional_only:
+        emergency_guard = (
+            "\nCREATIVE FICTION: Invent fictional story elements freely. "
+            "Do not present invented events as real-world facts. "
+            "Follow the requested format, language, count and line structure exactly. "
+            "Respect mandatory removals.\n"
+        )
     gen_prompt_emergency = (
         f"Mode: {mode}\nTask: {request}\n"
         f"SECTIONS: {json.dumps(blueprint.get('sections', []), ensure_ascii=False)}\n"
-        f"{len_c}{emergency_guard}"
-        "Write complete content using the sections above."
+        f"{strat_c}{len_c}{emergency_guard}"
+        + (
+            "Write the requested fictional content in the exact requested format."
+            if fictional_only
+            else "Write complete content using the sections above."
+        )
     )
     draft = call("generate", fit_prompt("generate", system, [
         lambda: gen_prompt,
@@ -1107,6 +1247,8 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
     draft = _strip_internal_source_placeholders(draft)
     revisions = 0
     partial = False
+    qa_prompt = None
+
     while True:
         progress["draft"], progress["revisions"] = draft, revisions
         qa = validate(draft, rules, removals)
@@ -1124,8 +1266,11 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
         deterministic_revamp_coverage_issues = revamp_coverage_issues(
             draft, blueprint.get("sections", []), mode
         ) if mode == "Revamp" and qc("layout") else []
-        framework_issues, framework_warnings = framework_check(
-            draft, strategy, mode)
+        if fictional_only:
+            framework_issues, framework_warnings = [], []
+        else:
+            framework_issues, framework_warnings = framework_check(
+                draft, strategy, mode)
         if not qc("framework_stages"):
             framework_issues = []
         heading_issues = process_wording_issues(
@@ -1148,17 +1293,21 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
         length_issues = length_gate_issues(
             draft, length, strategy["content_type"], mode, evidence_sufficiency.get(
                 "status", "not_applicable")
-        ) if qc("length_gate") else []
+        ) if qc("length_gate") and not fictional_only else []
+
         qa["warnings"] = framework_warnings + \
             length_warnings + reference_warns + ref_fail_note
+
         if length_issues:
             deterministic_issues.extend(
                 x for x in length_issues if x not in deterministic_issues)
+
         if deterministic_issues:
             qa["issues"].extend(
                 x for x in deterministic_issues if x not in qa["issues"])
             qa["status"] = "FAIL"
-        if not blueprint.get("verified_claims") and TIME_PATTERN.search(draft):
+
+        if not fictional_only and not blueprint.get("verified_claims") and TIME_PATTERN.search(draft):
             qa["issues"].append("times_stated_without_verified_source")
             qa["status"] = "FAIL"
         if deterministic_issues:
@@ -1171,14 +1320,31 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
                 def build_det_revise(level):
                     ev = json.dumps(evidence, ensure_ascii=False) if level < 2 else _json_fit(
                         evidence, 3500)
-                    blocks = (strat_block +
-                              len_block) if level == 0 else (strat_c + len_c)
+                    blocks = "" if fictional_only else (
+                        (strat_block + len_block) if level == 0 else (strat_c + len_c)
+                    )
+
                     text = (
                         "Fix ALL deterministic failures and return the FULL revised content.\n"
                         f"Failures: {json.dumps(deterministic_issues, ensure_ascii=False)}\n"
-                        f"VERIFIED CLAIMS — the ONLY factual evidence allowed: {ev}\n"
                     )
-                    if any("Length requirement not met" in str(issue) for issue in deterministic_issues):
+
+                    if fictional_only:
+                        text += (
+                            "CREATIVE FICTION REVISION: Fictional characters, events, dialogue, "
+                            "settings and emotions may be invented freely. "
+                            "Preserve the requested language, exact format, number of points "
+                            "and line structure. Do not present fiction as real-world fact. "
+                            "Respect mandatory removals and governing rules.\n"
+                        )
+                    else:
+                        text += (
+                            f"VERIFIED CLAIMS — the ONLY factual evidence allowed: {ev}\n"
+                        )
+                    if not fictional_only and any(
+                        "Length requirement not met" in str(issue)
+                        for issue in deterministic_issues
+                    ):
                         text += (
                             "LENGTH REPAIR REQUIRED: The current draft is below the minimum acceptable length. "
                             f"Expand the revised content to at least {int(length_meta['target'] * 0.8)} words, "
@@ -1207,7 +1373,7 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
                         )
                     return text + blocks + f"CURRENT DRAFT:\n{draft}"
                 draft = call("revise", fit_prompt("revise", revision_system, [lambda: build_det_revise(0), lambda: build_det_revise(1),
-                                                                        lambda: build_det_revise(2)], trims), system_override=revision_system)
+                                                                              lambda: build_det_revise(2)], trims), system_override=revision_system)
             except Exception as e:
                 qa["status"] = "FAIL"
                 qa["error"] = f"Revision call failed after deterministic QA: {e}"
@@ -1249,6 +1415,25 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
             f"Draft:\n{draft}"
         )
         qa_prompt += stage_note('qa')
+        if fictional_only:
+            qa_prompt = (
+                "Audit this explicitly fictional creative draft against the governing documents. "
+                "Fictional characters, events, dialogue, settings and emotions are allowed. "
+                "Do NOT fail fictional details merely because they are absent from VERIFIED CLAIMS. "
+                "FAIL if mandatory removals survive in meaning, prohibited content appears, "
+                "or invented events are presented as real-world facts. "
+                "Check the requested language, exact number of points, and one-line-per-point "
+                "format when requested. "
+                "Do not enforce blog framework or article word-count requirements. "
+                "Respect applicable brand terminology and service-availability restrictions. "
+                "Never promote unverified services or promise priority access, faster entry "
+                "or reduced waiting. "
+                "Reply PASS or FAIL on first line, then concise failures.\n"
+                f"Mandatory removals: {json.dumps(removals, ensure_ascii=False)}\n"
+                f"Draft:\n{draft}"
+            )
+        original_qa_prompt = qa_prompt
+
         try:
             verdict = call("qa", qa_prompt).strip()
         except Exception as e:
@@ -1318,7 +1503,19 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
                     mi = "[]"
                     removals_text = _compact(json.dumps(
                         removals, ensure_ascii=False), 350)
-
+                if fictional_only:
+                    return (
+                        "Fix the QA failures and return the FULL revised fictional content. "
+                        "Do not merely explain the fixes.\n"
+                        f"Failures identified by QA: {v}\n"
+                        f"Mandatory removals: {removals_text}\n"
+                        "Fictional characters, events, dialogue, settings and emotions may be invented freely. "
+                        "Do not present invented events as real-world facts. "
+                        "Preserve the requested language, exact number of points, format and line structure. "
+                        "Do not add headings or extra sections unless requested. "
+                        "Respect governing rules, mandatory removals and applicable brand/service restrictions.\n"
+                        f"CURRENT DRAFT:\n{draft}"
+                    )
                 return (
                     "Fix these failures and return the FULL revised content. Do not merely explain the fixes.\n"
                     f"Failures identified by QA: {v}\n"
@@ -1337,7 +1534,7 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
                 )
             # lvl=i binds the level NOW; a bare `i` would be late-bound and make every level identical.
             draft = call("revise", fit_prompt("revise", revision_system, [lambda lvl=i: build_qa_revise(
-                lvl) for i in range(5)], trims, alts=()), system_override=revision_system)
+                lvl) for i in range(5)], trims, alts=(1, 2, 3, 4)), system_override=revision_system)
             draft = _strip_internal_source_placeholders(draft)
         except Exception as e:  # show the un-revised draft and the QA findings
             qa["status"] = "FAIL"
@@ -1348,14 +1545,131 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
 
     if qa.get("status") == "FAIL" and qa.get("issues") and qc("flagged_removal"):
         cleaned, removed, resolved = remove_flagged_sentences(
-            draft, qa["issues"])
-        if removed:  # the revision left QA-flagged unsupported sentences in: delete them in code
+            draft, qa["issues"]
+        )
+
+        if removed:
+            original_draft = draft
             draft = cleaned
+
             qa["auto_removed"] = removed
             qa["issues_resolved_by_code"] = resolved
-            qa["issues"] = [i for i in qa["issues"] if i not in resolved]
-            qa["note"] = ("Code removed " + str(len(removed)) + " sentence(s) QA flagged as unsupported. "
-                          "The model did not re-audit the result; run again to re-check.")
+
+            remaining_issues = [
+                issue for issue in qa.get("issues", [])
+                if issue not in resolved
+            ]
+
+            # Re-run deterministic validation on the cleaned draft.
+            revalidated = validate(draft, rules, removals)
+            qa["checks"] = revalidated["checks"]
+            qa["banned_phrases_found"] = revalidated["banned_phrases_found"]
+
+            # Re-audit the cleaned draft using the original QA rules and evidence.
+            prompt_marker = "Draft:\n"
+
+            if (
+                original_qa_prompt
+                and prompt_marker in original_qa_prompt
+            ):
+                prompt_prefix, marker, prompt_tail = (
+                    original_qa_prompt.partition(prompt_marker)
+                )
+
+                if prompt_tail.startswith(original_draft):
+                    trailing_prompt = prompt_tail[len(original_draft):]
+                    reaudit_prompt = (
+                        prompt_prefix
+                        + marker
+                        + draft
+                        + trailing_prompt
+                    )
+
+                    try:
+                        reaudit_verdict = call("qa", reaudit_prompt).strip()
+
+                        qa["reaudit_performed"] = True
+                        qa["reaudit_verdict"] = reaudit_verdict
+                        qa["model_verdict"] = reaudit_verdict
+
+                        model_issues = (
+                            _verdict_issues(reaudit_verdict)
+                            if not _is_pass(reaudit_verdict)
+                            else []
+                        )
+
+                        if not _is_pass(reaudit_verdict) and not model_issues:
+                            model_issues = [
+                                "The final QA re-audit did not return a clear PASS."
+                            ]
+
+                        qa["issues"] = list(dict.fromkeys(
+                            remaining_issues
+                            + revalidated["issues"]
+                            + model_issues
+                        ))
+
+                        qa["status"] = (
+                            "PASS"
+                            if (
+                                _is_pass(reaudit_verdict)
+                                and revalidated["status"] == "PASS"
+                                and not remaining_issues
+                            )
+                            else "FAIL"
+                        )
+
+                        qa["reaudit_status"] = qa["status"]
+
+                    except Exception as e:
+                        qa["reaudit_performed"] = True
+                        qa["reaudit_status"] = "ERROR"
+                        qa["reaudit_error"] = str(e)
+                        qa["status"] = "FAIL"
+
+                        qa["issues"] = list(dict.fromkeys(
+                            remaining_issues
+                            + revalidated["issues"]
+                            + ["Final QA re-audit failed."]
+                        ))
+
+                        partial = True
+
+                else:
+                    qa["reaudit_performed"] = False
+                    qa["reaudit_status"] = "SKIPPED"
+                    qa["reaudit_error"] = (
+                        "Original draft could not be matched in the QA prompt."
+                    )
+                    qa["status"] = "FAIL"
+                    qa["issues"] = list(dict.fromkeys(
+                        remaining_issues
+                        + revalidated["issues"]
+                        + ["Final QA re-audit could not be performed."]
+                    ))
+                    partial = True
+
+            else:
+                qa["reaudit_performed"] = False
+                qa["reaudit_status"] = "SKIPPED"
+                qa["reaudit_error"] = "Original QA prompt was unavailable."
+                qa["status"] = "FAIL"
+
+                qa["issues"] = list(dict.fromkeys(
+                    remaining_issues
+                    + revalidated["issues"]
+                    + ["Final QA re-audit could not be performed."]
+                ))
+
+                partial = True
+
+            qa["note"] = (
+                "Code removed "
+                + str(len(removed))
+                + " sentence(s) flagged as unsupported. "
+                "The cleaned draft received a final QA re-audit."
+            )
+
     if qa.get("status") == "FAIL" and not qa.get("issues"):
         parsed = _verdict_issues(qa.get("model_verdict", ""), limit=8)
         qa["issues"] = parsed or [qa.get(

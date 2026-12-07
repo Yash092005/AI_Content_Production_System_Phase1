@@ -20,8 +20,12 @@ PURPOSE_LABELS = {
     "generation": "Generation (writer and revisions)",
     "qa": "QA (the audit)",
 }
-PROVIDERS = ("gemini", "groq")
-DEFAULT_VAR = {"gemini": "GEMINI_API_KEY", "groq": "GROQ_API_KEY"}
+PROVIDERS = ("gemini", "groq", "nvidia")
+DEFAULT_VAR = {
+    "gemini": "GEMINI_API_KEY",
+    "groq": "GROQ_API_KEY",
+    "nvidia": "NVIDIA_API_KEY",
+}
 STAGE_PURPOSE = {
     "strategy": "context", "reference": "context",
     "research": "research", "research_blueprint": "research", "blueprint": "research", "extract": "research",
@@ -42,7 +46,8 @@ STAGE_MODEL_ENV = {
     "revise": ("GEMINI_MODEL_GENERATION", "GEMINI_MODEL_GENERATE"),
     "strategy": ("GEMINI_MODEL_STRATEGY",),
 }
-QUOTA_WORDS = ("429", "resource_exhausted", "quota", "rate limit", "rate_limit", "too many requests")
+QUOTA_WORDS = ("429", "resource_exhausted", "quota",
+               "rate limit", "rate_limit", "too many requests")
 
 
 def var_name(provider, purpose):
@@ -68,7 +73,8 @@ def dedicated_keys(provider, purpose, env=None):
     env = os.environ if env is None else env
     keys = split_keys(env.get(var_name(provider, purpose)))
     if not keys and purpose == "generation":
-        keys = split_keys(env.get(f"{DEFAULT_VAR[provider]}_GENERATE"))     # the older spelling, used only when the standard one is empty
+        # the older spelling, used only when the standard one is empty
+        keys = split_keys(env.get(f"{DEFAULT_VAR[provider]}_GENERATE"))
     return keys
 
 
@@ -82,7 +88,8 @@ def keys_for(provider, purpose, env=None, backup=True):
     source is 'dedicated' (own key, plus the shared key as a backup when `backup`), 'default' (the shared key),
     'borrowed' (no key for this purpose and no shared key, so another purpose's key is used) or 'missing'."""
     env = os.environ if env is None else env
-    own, shared = dedicated_keys(provider, purpose, env), default_keys(provider, env)
+    own, shared = dedicated_keys(
+        provider, purpose, env), default_keys(provider, env)
     if own:
         keys = own + ([k for k in shared if k not in own] if backup else [])
         return keys, "dedicated"
@@ -119,19 +126,21 @@ def describe(env=None, backup=True):
     warnings = []
     for (provider, k), purposes in owners.items():
         if len(purposes) > 1:
-            warnings.append(f"The same {provider.title()} key (id {fingerprint(k)}) is used for {', '.join(purposes)}, so those purposes share one quota.")
+            warnings.append(
+                f"The same {provider.title()} key (id {fingerprint(k)}) is used for {', '.join(purposes)}, so those purposes share one quota.")
     for provider in PROVIDERS:
         shared = default_keys(provider, env)
         ded = {k for p in PURPOSES for k in dedicated_keys(provider, p, env)}
         if shared and set(shared) & ded:
-            warnings.append(f"A dedicated {provider.title()} key is the same as the shared key (id {fingerprint(sorted(set(shared) & ded)[0])}), so it adds no capacity.")
+            warnings.append(
+                f"A dedicated {provider.title()} key is the same as the shared key (id {fingerprint(sorted(set(shared) & ded)[0])}), so it adds no capacity.")
     return rows, warnings
 
 
 def is_quota_error(e):
     """A limit on THIS key (rate limit or quota). Our own request-size guard is not one: another key would not help."""
     text = f"{getattr(e, 'status', '')} {e}".lower()
-    if "configured groq limit" in text:
+    if "configured groq limit" in text or "configured nvidia limit" in text:
         return False
     return getattr(e, "status", None) == 429 or any(w in text for w in QUOTA_WORDS)
 

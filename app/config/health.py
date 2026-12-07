@@ -10,22 +10,48 @@ CACHE_SUFFIXES = (".txt", ".json")
 
 
 def provider_health(cfg, env=None):
-    """Rows describing each provider as the CONFIGURATION would use it. Secrets are only ever reported as set / not set."""
+    """Rows describing each provider as the CONFIGURATION would use it."""
     env = os.environ if env is None else env
     p = cfg.get("provider", {})
     mode = p.get("mode", "auto")
+
     from app.ai.keys import any_key
-    g, r = any_key("gemini", env), any_key("groq", env)
+    g = any_key("gemini", env)
+    r = any_key("groq", env)
+    n = any_key("nvidia", env)
+
     rows = [
-        {"provider": "Gemini", "key": g, "model": p.get("gemini_model"), "fallback_model": p.get("gemini_fallback_model") or "-",
-         "used": mode in ("auto", "live", "gemini_only") and g},
-        {"provider": "Groq", "key": r, "model": p.get("groq_model"), "fallback_model": p.get("groq_research_model") or "-",
-         "used": mode in ("auto", "live", "groq_only") and r},
+        {
+            "provider": "Gemini",
+            "key": g,
+            "model": p.get("gemini_model"),
+            "fallback_model": p.get("gemini_fallback_model") or "-",
+            "used": mode in ("auto", "live", "gemini_only") and g,
+        },
+        {
+            "provider": "Groq",
+            "key": r,
+            "model": p.get("groq_model"),
+            "fallback_model": p.get("groq_research_model") or "-",
+            "used": mode in ("auto", "live", "groq_only") and r,
+        },
+        {
+            "provider": "NVIDIA",
+            "key": n,
+            "model": p.get("nvidia_model") or "mistralai/mistral-large-4-1t-a52b",
+            "fallback_model": "-",
+            "used": mode in ("auto", "live", "nvidia_only") and n,
+        },
     ]
-    if mode == "mock" or not (g or r):
+
+    if mode == "mock" or not (g or r or n):
         summary = "Demo mode: the mock model returns placeholder text."
     else:
-        summary = "Live: " + " + ".join(x["provider"] for x in rows if x["used"]) or "No provider is usable with this mode and these keys."
+        active = [x["provider"] for x in rows if x["used"]]
+        summary = "Live: " + " + ".join(active) if active else (
+            "No provider is usable with this mode and these keys."
+        )
+
     return rows, summary
 
 
@@ -40,7 +66,8 @@ def resolve_cache_dir(cache_dir, root=None):
 
 def cache_info(cache_dir, root=None):
     path = resolve_cache_dir(cache_dir, root)
-    files = [f for f in path.glob("*") if f.is_file() and f.suffix in CACHE_SUFFIXES] if path.exists() else []
+    files = [f for f in path.glob(
+        "*") if f.is_file() and f.suffix in CACHE_SUFFIXES] if path.exists() else []
     return {"path": str(path), "files": len(files), "bytes": sum(f.stat().st_size for f in files)}
 
 
@@ -66,7 +93,8 @@ def test_providers(settings, clients=None):
             clients = clients or get_clients()
         except Exception as e:
             return [{"client": "setup", "ok": False, "detail": str(e)[:200], "seconds": 0.0}]
-        done = {}                                   # several purposes share one client: test it once, not once per name
+        # several purposes share one client: test it once, not once per name
+        done = {}
         for name, c in clients.items():
             if id(c) in done:
                 out.append({**done[id(c)], "client": name})
@@ -74,9 +102,11 @@ def test_providers(settings, clients=None):
             t0 = time.time()
             try:
                 if not getattr(c, "live", False):
-                    row = {"client": name, "ok": True, "detail": "Mock client (no API call).", "seconds": 0.0}
+                    row = {"client": name, "ok": True,
+                           "detail": "Mock client (no API call).", "seconds": 0.0}
                 else:
-                    reply = c.generate("Reply with the single word OK.", system=None, stage="strategy")
+                    reply = c.generate(
+                        "Reply with the single word OK.", system=None, stage="strategy")
                     row = {"client": name, "ok": True, "detail": (reply or "").strip()[:60] or "(empty reply)",
                            "seconds": round(time.time() - t0, 1)}
             except Exception as e:
@@ -130,11 +160,17 @@ def test_keys(cfg, env=None, makers=None):
     if makers is None:
         from app.ai.gemini_client import GeminiClient
         from app.ai.groq_client import GroqClient
-        makers = {"gemini": GeminiClient, "groq": GroqClient}
+        from app.ai.nvidia_client import NvidiaClient
+        makers = {
+            "gemini": GeminiClient,
+            "groq": GroqClient,
+            "nvidia": NvidiaClient,
+        }
     mode = cfg.get("provider", {}).get("mode", "auto")
     if mode == "mock":
         return [{"provider": "-", "key_id": "-", "purposes": "-", "ok": True, "detail": "Mock mode: nothing to test.", "seconds": 0.0}]
-    wanted = {"gemini_only": ("gemini",), "groq_only": ("groq",)}.get(mode, K.PROVIDERS)
+    wanted = {"gemini_only": ("gemini",), "groq_only": (
+        "groq",), "nvidia_only": ("nvidia",), }.get(mode, K.PROVIDERS)
     backup = bool(cfg.get("provider", {}).get("key_backup", True))
     seen = {}
     for provider in wanted:
@@ -144,13 +180,15 @@ def test_keys(cfg, env=None, makers=None):
     out = []
     for (provider, key), purposes in seen.items():
         t0 = time.time()
-        row = {"provider": provider.title(), "key_id": K.fingerprint(key), "purposes": ", ".join(purposes)}
+        row = {"provider": provider.title(), "key_id": K.fingerprint(key),
+               "purposes": ", ".join(purposes)}
         try:
-            reply = makers[provider](api_key=key).generate("Reply with the single word OK.", system=None, stage="strategy")
-            out.append({**row, "ok": True, "detail": (reply or "").strip()[:40] or "(empty reply)", "seconds": round(time.time() - t0, 1)})
+            reply = makers[provider](api_key=key).generate(
+                "Reply with the single word OK.", system=None, stage="strategy")
+            out.append({**row, "ok": True, "detail": (reply or "").strip()
+                       [:40] or "(empty reply)", "seconds": round(time.time() - t0, 1)})
         except Exception as e:
             limited = K.is_quota_error(e)
             out.append({**row, "ok": False, "detail": ("At its limit right now. " if limited else "") + str(e).replace("\n", " ")[:200],
                         "seconds": round(time.time() - t0, 1)})
     return out or [{"provider": "-", "key_id": "-", "purposes": "-", "ok": False, "detail": "No API keys are set.", "seconds": 0.0}]
-

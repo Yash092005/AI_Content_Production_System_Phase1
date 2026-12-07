@@ -3,7 +3,7 @@ import time
 
 from app.ai import budget
 from app.ai.base import ApiError, OutputTruncated, CapabilityUnavailable, post_json
-from app.ai.health import HEALTH, classify, grounding_allowed, grounding_policy
+from app.ai.health import limit_unit, HEALTH, classify, grounding_allowed, grounding_policy
 from app.ai.quota import GROUPS
 from app.config import runtime
 from app.metrics.usage import LOG
@@ -28,7 +28,7 @@ class GeminiClient:
 
     def __init__(self, api_key=None):
         self.api_key = api_key if api_key is not None else os.getenv("GEMINI_API_KEY")
-        self.model = runtime.get("provider.gemini_model", "GEMINI_MODEL", "gemini-3.5-flash")  # confirm approved model with Atharv
+        self.model = runtime.get("provider.gemini_model", "GEMINI_MODEL", "gemini-3.6-flash")  # confirm approved model with Atharv
         self.retries = 4
         self.fallback = str(runtime.get("provider.gemini_fallback_model", "GEMINI_FALLBACK_MODEL", "") or "").strip()  # used if the main model is overloaded (503)
 
@@ -118,30 +118,47 @@ class GeminiClient:
 
     def _run(self, payload, headers, model, stage, prompt, system, cap, search, retries, explicit):
         est_in = budget.est_input_tokens(system, prompt, "gemini")
+        try:
+            return self._run_one(model, payload, headers, stage, est_in, cap, search, retries)
+        except ApiError as e:
+            if not explicit and e.status in (429, 503) and self.fallback and self.fallback != model:
+                # quotas are per model, so another Gemini model may still have free requests
+                print(f"[gemini] {model} limited/overloaded ({e.status}), trying {self.fallback}", flush=True)
+                return self._run_one(self.fallback, payload, headers, stage, est_in, cap, search, retries)
+            raise
+
+    def _run_one(self, model, payload, headers, stage, est_in, cap, search, retries):
         group = self.group
         rid = budget.TRACKER.reserve("gemini", model, est_in + (cap or 0), group=group)
         t0 = time.time()
+        chars_in = sum(len(p.get("text", "")) for p in payload.get("system_instruction", {}).get("parts", [])) + \
+                   sum(len(p.get("text", "")) for c in payload.get("contents", []) for p in c.get("parts", []))
         row = {"provider": "gemini", "model": model, "stage": stage, "key_id": self.key_id, "group": group, "est_in": est_in,
-               "chars_in": len(system or "") + len(prompt or ""), "out_cap": cap, "search": search}
+               "chars_in": chars_in, "out_cap": cap, "search": search}
         try:
-            data = self._post(payload, headers, model, retries, explicit)
-            text = self._text(data)
+            data = self._call_model(model, payload, headers, retries)
+            text, truncated = self._text(data)
         except Exception as e:
             info = classify(e)
             LOG.record(**row, ok=False, error=f"{info['kind']}: {e}", duration_s=round(time.time() - t0, 2))
-            budget.TRACKER.settle("gemini", model, rid, 0, group=group)
+            budget.TRACKER.settle("gemini", model, rid, 0, group=group, failed=True,
+                                  counted=budget.request_consumes_quota(e, "gemini"))
             GROUPS.observe_from_error("gemini", self.key_id, e)         # a Google error may name the project
-            budget.TRACKER.note_limit_hit("gemini", model, info["kind"], group=self.group)
+            budget.TRACKER.note_limit_hit("gemini", model, info["kind"], group=self.group, unit=limit_unit(e))
             raise
         u = data.get("usageMetadata") or {}
         prompt_t, cand_t = u.get("promptTokenCount"), u.get("candidatesTokenCount")
         think = u.get("thoughtsTokenCount") or 0
         total = u.get("totalTokenCount") or ((prompt_t or 0) + (cand_t or 0) + think)
         budget.TRACKER.settle("gemini", model, rid, total or est_in, group=group)
-        LOG.record(**row, ok=True, prompt_tokens=prompt_t,
+        LOG.record(**row, ok=not truncated,
+                   error="truncated: hit the output limit" if truncated else None,
+                   prompt_tokens=prompt_t,
                    completion_tokens=((cand_t or 0) + think) if cand_t is not None else None,
                    total_tokens=total or None, cached_tokens=u.get("cachedContentTokenCount"),
                    thinking_tokens=think or None, duration_s=round(time.time() - t0, 2))
+        if truncated:
+            raise OutputTruncated("Gemini stopped at the output limit; the reply is incomplete")
         return text
 
     def _post(self, payload, headers, model, retries, explicit):
@@ -168,6 +185,5 @@ class GeminiClient:
     def _text(data):
         cand = data["candidates"][0]
         text = "".join(p.get("text", "") for p in cand["content"]["parts"])
-        if str(cand.get("finishReason", "")).upper() == "MAX_TOKENS":
-            raise OutputTruncated("Gemini stopped at the output limit; the reply is incomplete")
-        return text
+        truncated = str(cand.get("finishReason", "")).upper() == "MAX_TOKENS"
+        return text, truncated

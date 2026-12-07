@@ -3,6 +3,7 @@ import os
 from app.ai.router import Router
 from app.ai.gemini_client import GeminiClient
 from app.ai.groq_client import GroqClient
+from app.ai.nvidia_client import NvidiaClient
 from app.ai.keys import PURPOSES, dedicated_keys, keys_for
 from app.ai.mock_client import MockClient
 from app.ai.pool import KeyPool
@@ -30,7 +31,9 @@ def get_clients(mode=None, env=None):
         return _mock()
     backup = runtime.get_bool("provider.key_backup", None, True)
     cooldown = float(runtime.get("provider.key_cooldown_seconds", None, 90))
-    makers = {"gemini": GeminiClient, "groq": GroqClient}
+    makers = {"gemini": GeminiClient,
+              "groq": GroqClient,
+              "nvidia": NvidiaClient, }
     singles, pools, fallbacks = {}, {}, {}
 
     def single(provider, key):
@@ -46,40 +49,57 @@ def get_clients(mode=None, env=None):
         if len(clients) == 1:
             return clients[0]
         if (provider, tuple(keys)) not in pools:
-            pools[(provider, tuple(keys))] = KeyPool(provider, clients, cooldown)
+            pools[(provider, tuple(keys))] = KeyPool(
+                provider, clients, cooldown)
         return pools[(provider, tuple(keys))]
 
     def for_purpose(purpose):
-        g, q = side("gemini", purpose), side("groq", purpose)
+        g, q, n = (
+            side("gemini", purpose),
+            side("groq", purpose),
+            side("nvidia", purpose),
+        )
+        if mode == "nvidia_only":
+            if n is None:
+                raise RuntimeError(
+                    "MODE=nvidia_only but NVIDIA_API_KEY is missing")
+            return n
         if mode == "gemini_only":
             if g is None:
-                raise RuntimeError("MODE=gemini_only but GEMINI_API_KEY is missing")
+                raise RuntimeError(
+                    "MODE=gemini_only but GEMINI_API_KEY is missing")
             return g
         if mode == "groq_only":
             if q is None:
-                raise RuntimeError("MODE=groq_only but GROQ_API_KEY is missing")
+                raise RuntimeError(
+                    "MODE=groq_only but GROQ_API_KEY is missing")
             return q
         if mode == "live":
             if g is None:
                 raise RuntimeError("GEMINI_API_KEY is missing")
             if q is None:
                 raise RuntimeError("GROQ_API_KEY is missing")
-        if g is not None and q is not None:
-            key = (id(g), id(q))
+        if sum(client is not None for client in (g, q, n)) >= 2:
+            key = (id(g), id(q), id(n))
             if key not in fallbacks:
-                fallbacks[key] = Router(g, q)            # routed calls carry planned=True, so they use 0 retries; direct calls keep theirs
-                for client in (g, q):
+                # routed calls carry planned=True, so they use 0 retries; direct calls keep theirs
+                fallbacks[key] = Router(g, q, nvidia=n)
+                for client in (g, q, n):
                     if isinstance(client, KeyPool):
-                        client.events = fallbacks[key].events          # pool messages appear with the fallback events
+                        # pool messages appear with the fallback events
+                        client.events = fallbacks[key].events
             return fallbacks[key]
-        return g or q                                                   # one provider only, or None when there are no keys
+        # one provider only, or None when there are no keys
+        return g or q or n
 
     per = {purpose: for_purpose(purpose) for purpose in PURPOSES}
     if any(c is None for c in per.values()):
         return _mock()
     # Optional strategy purpose: its own keys only when GEMINI_API_KEY_STRATEGY / GROQ_API_KEY_STRATEGY are set.
-    own_strategy = any(dedicated_keys(p, "strategy", env) for p in ("gemini", "groq"))
-    per["strategy"] = (for_purpose("strategy") or per["context"]) if own_strategy else per["context"]
+    own_strategy = any(dedicated_keys(p, "strategy", env)
+                       for p in ("gemini", "groq"))
+    per["strategy"] = (for_purpose("strategy") or per["context"]
+                       ) if own_strategy else per["context"]
     return {"gemini": per["generation"], "reasoning": per["generation"], **per}
 
 

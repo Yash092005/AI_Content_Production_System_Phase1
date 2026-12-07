@@ -7,6 +7,7 @@ from tests import helpers as H
 from app.ai import get_clients
 from app.ai.gemini_client import GeminiClient
 from app.ai.groq_client import GroqClient
+from app.ai.nvidia_client import NvidiaClient
 from app.ai.mock_client import MockClient
 from app.ai.pool import KeyPool
 from app.ai.router import Router
@@ -32,7 +33,8 @@ class Modes(unittest.TestCase):
         kinds, c = self.kinds()
         self.assertEqual(kinds, {"MockClient"})
         r = O.run_pipeline(REQUEST, "New Content", clients=c)
-        self.assertEqual(r["status"], "MOCK_RUN")          # same as before the change
+        # same as before the change
+        self.assertEqual(r["status"], "MOCK_RUN")
         self.assertFalse(r.get("live", True))
 
     def test_both_keys_route_through_the_router(self):
@@ -45,13 +47,26 @@ class Modes(unittest.TestCase):
         kinds, _ = self.kinds(GROQ_API_KEY=GRQ)
         self.assertTrue(kinds <= {"GroqClient", "KeyPool"})
 
+    def test_nvidia_only_mode_returns_nvidia_client_directly(self):
+        clients = get_clients(
+            mode="nvidia_only",
+            env={"NVIDIA_API_KEY": "nvapi-fake-test-key"}
+        )
+        self.assertEqual(
+            {type(v).__name__ for v in clients.values()}, {"NvidiaClient"})
+
+    def test_nvidia_only_mode_raises_when_key_is_missing(self):
+        with self.assertRaisesRegex(RuntimeError, "NVIDIA_API_KEY is missing"):
+            get_clients(mode="nvidia_only", env={})
+
     def test_gemini_only_mode_runs_end_to_end_on_the_legacy_path(self):
         posts = []
 
         def post(url, payload, headers, retries=0, **kw):
             posts.append(payload)
             text = payload["contents"][0]["parts"][0]["text"]
-            body = H.blueprint_json() if "JSON blueprint" in text else ("PASS" if "Audit this draft" in text else H.WORDS)
+            body = H.blueprint_json() if "JSON blueprint" in text else (
+                "PASS" if "Audit this draft" in text else H.WORDS)
             return {"candidates": [{"content": {"parts": [{"text": body}]}, "finishReason": "STOP"}],
                     "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 10, "totalTokenCount": 20}}
         _, clients = self.kinds(GEMINI_API_KEY=GEM)
@@ -59,7 +74,8 @@ class Modes(unittest.TestCase):
             r = O.run_pipeline(REQUEST, "New Content", clients=clients)
         self.assertEqual(r["status"], "COMPLETE")
         grounded = [p for p in posts if "tools" in p]
-        self.assertLessEqual(len(grounded), 1)                  # a single probe at most, with no router involved
+        # a single probe at most, with no router involved
+        self.assertLessEqual(len(grounded), 1)
 
     def test_gemini_only_mode_never_repeats_a_failed_grounded_request(self):
         body = '{"error":{"code":429,"message":"You exceeded your current quota","status":"RESOURCE_EXHAUSTED"}}'
@@ -70,7 +86,8 @@ class Modes(unittest.TestCase):
             if "tools" in payload:
                 raise H.api_error(429, body)
             text = payload["contents"][0]["parts"][0]["text"]
-            out = H.blueprint_json() if "JSON blueprint" in text else ("PASS" if "Audit this draft" in text else H.WORDS)
+            out = H.blueprint_json() if "JSON blueprint" in text else (
+                "PASS" if "Audit this draft" in text else H.WORDS)
             return {"candidates": [{"content": {"parts": [{"text": out}]}, "finishReason": "STOP"}]}
         _, clients = self.kinds(GEMINI_API_KEY=GEM)
         with mock.patch("app.ai.gemini_client.post_json", post):
@@ -88,7 +105,9 @@ class ProviderTestButton(unittest.TestCase):
         from app.config import health
         g, q = H.Stub("gemini"), H.Stub("groq", search=True)
         router = Router(g, q)
-        clients = {k: router for k in ("gemini", "reasoning", "context", "research", "generation", "qa")}
-        rows = health.test_providers(settings=None, clients=clients) if "settings" in health.test_providers.__code__.co_varnames else health.test_providers(clients=clients)
+        clients = {k: router for k in (
+            "gemini", "reasoning", "context", "research", "generation", "qa")}
+        rows = health.test_providers(
+            settings=None, clients=clients) if "settings" in health.test_providers.__code__.co_varnames else health.test_providers(clients=clients)
         self.assertEqual(len(rows), 6)
         self.assertEqual(len(g.calls) + len(q.calls), 1)

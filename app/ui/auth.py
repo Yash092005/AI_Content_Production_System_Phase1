@@ -31,7 +31,11 @@ def provider_status(env=None):
     env = os.environ if env is None else env
     mode = (env.get("MODE") or "auto").lower()
     from app.ai.keys import any_key
-    g, r = any_key("gemini", env), any_key("groq", env)
+    g, r, n = (
+        any_key("gemini", env),
+        any_key("groq", env),
+        any_key("nvidia", env),
+    )
     if mode == "mock":
         return {"state": "demo", "label": "Demo mode", "detail": "Mock AI. Output is placeholder text."}
     if mode == "gemini_only":
@@ -40,13 +44,49 @@ def provider_status(env=None):
     if mode == "groq_only":
         return ({"state": "live", "label": "Live · Groq", "detail": "Groq only."} if r else
                 {"state": "error", "label": "Setup needed", "detail": "MODE=groq_only but GROQ_API_KEY is missing."})
+    if mode == "nvidia_only":
+        return (
+            {"state": "live", "label": "Live - NVIDIA", "detail": "NVIDIA only."}
+            if n else
+            {"state": "error", "label": "Setup needed",
+             "detail": "MODE=nvidia_only but NVIDIA_API_KEY is missing."}
+        )
     if mode == "live":
-        return ({"state": "live", "label": "Live · Gemini + Groq", "detail": "Gemini first, Groq as backup."} if g and r else
-                {"state": "error", "label": "Setup needed", "detail": "MODE=live needs both GEMINI_API_KEY and GROQ_API_KEY."})
-    if g and r:
-        return {"state": "live", "label": "Live · Gemini + Groq", "detail": "Gemini first, Groq as backup."}
-    if g:
-        return {"state": "live", "label": "Live · Gemini", "detail": "Gemini only."}
-    if r:
-        return {"state": "live", "label": "Live · Groq", "detail": "Groq only."}
-    return {"state": "demo", "label": "Demo mode", "detail": "No API keys found. Output is placeholder text."}
+        if not (g and r):
+            return {
+                "state": "error",
+                "label": "Setup needed",
+                "detail": "MODE=live needs both GEMINI_API_KEY and GROQ_API_KEY."
+            }
+
+        providers = ["Gemini", "Groq"]
+        if n:
+            providers.append("NVIDIA")
+
+        return {
+            "state": "live",
+            "label": "Live - " + " + ".join(providers),
+            "detail": "Gemini primary, Groq backup, NVIDIA additional fallback."
+            if n else "Gemini first, Groq as backup."
+        }
+
+    providers = [
+        name for name, available in (
+            ("Gemini", g),
+            ("Groq", r),
+            ("NVIDIA", n),
+        ) if available
+    ]
+
+    if providers:
+        return {
+            "state": "live",
+            "label": "Live - " + " + ".join(providers),
+            "detail": "Configured providers: " + ", ".join(providers)
+        }
+
+    return {
+        "state": "demo",
+        "label": "Demo mode",
+        "detail": "No API keys found. Output is placeholder text."
+    }

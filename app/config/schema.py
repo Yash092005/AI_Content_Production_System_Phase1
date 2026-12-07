@@ -9,8 +9,10 @@ CONTENT_TYPES = ["Blog", "Homepage", "CTA Page"]
 LENGTH_LEVELS = ["Short", "Standard", "In-depth"]
 FRAMEWORKS = ["AIDA", "PAS", "BAB", "BLUF"]
 MODES = ["New Content", "Revamp"]
-PROVIDER_MODES = ["auto", "live", "gemini_only", "groq_only", "mock"]
-STRATEGY_PREDICT = ["ai", "always_ai", "heuristic"]   # ai = heuristic-first (model only when the request is ambiguous)
+PROVIDER_MODES = ["auto", "live", "gemini_only",
+                  "groq_only", "nvidia_only", "mock"]
+# ai = heuristic-first (model only when the request is ambiguous)
+STRATEGY_PREDICT = ["ai", "always_ai", "heuristic"]
 GROUNDING_CAPABILITY = ["auto", "yes", "no"]
 STAGE_MODELS_ENV = ["ignore", "apply"]
 RULES_SCOPING = ["all", "groq", "off"]
@@ -52,7 +54,8 @@ STAGES = ["strategy", "research", "generate", "qa"]
 def default_config():
     return copy.deepcopy({
         "rules": {
-            "master": None, "canonical": None, "brand": None,      # None = use the file in data/rules
+            # None = use the file in data/rules
+            "master": None, "canonical": None, "brand": None,
             "mandatory_removals": [],
             "restricted_phrases": [],
             "writing_constraints": "",
@@ -61,7 +64,8 @@ def default_config():
             "words_per_claim": 75,
             "source_check": True,
             "gemini_grounding": True,
-            "gemini_grounding_capability": "auto",   # auto: not assumed, tried once per key/model and remembered; yes: confirmed; no: never
+            # auto: not assumed, tried once per key/model and remembered; yes: confirmed; no: never
+            "gemini_grounding_capability": "auto",
             "grounding_retry_hours": 24,
             "groq_browser_search": True,
             "require_source_url": False,
@@ -86,11 +90,14 @@ def default_config():
         },
         "provider": {
             "mode": "auto",
-            "gemini_model": "gemini-3.5-flash",
+            "gemini_model": "gemini-3.6-flash",
             "gemini_fallback_model": "",
-            "gemini_stage_models": {},       # e.g. {"qa": "<model>"}: only models you have confirmed in AI Studio
-            "gemini_model_pool": [],         # extra Gemini models tried in order when one is limited (each has its own quota)
-            "gemini_stage_models_env": "ignore",   # ignore (as always) | apply: use GEMINI_MODEL_<STAGE> variables found in the environment
+            # e.g. {"qa": "<model>"}: only models you have confirmed in AI Studio
+            "gemini_stage_models": {},
+            # extra Gemini models tried in order when one is limited (each has its own quota)
+            "gemini_model_pool": [],
+            # ignore (as always) | apply: use GEMINI_MODEL_<STAGE> variables found in the environment
+            "gemini_stage_models_env": "ignore",
             # Which Google project / Groq organisation each key belongs to: [{"provider": "gemini", "key": "<fingerprint>", "group": "project-a"}]
             # (fingerprints are shown in Maintenance). Unlisted keys are 'unverified' and assumed to share one quota.
             "key_groups": [],
@@ -99,6 +106,10 @@ def default_config():
             "groq_reasoning_effort": "low",
             "groq_tpm": 8000,
             "groq_revision_tpm": 6500,
+            "nvidia_model": "mistralai/mistral-large-4-1t-a52b",
+            "nvidia_tpm": 0,
+            "nvidia_revision_tpm": 0,
+            "nvidia_min_interval": 2.0,
             "gemini_min_interval": 6,
             "key_backup": True,
             "key_cooldown_seconds": 90,
@@ -107,14 +118,20 @@ def default_config():
             "target_headroom": 0.25,         # preferred share of every limit kept free
             "floor_headroom": 0.20,          # below this a request is not sent
             "hard_ceiling": 0.80,            # no request ever uses more than this share of a limit
-            "tool_overhead_provisional": 1000,   # tokens reserved for search-tool results until real ones are measured
-            "max_wait_seconds": 75,          # longest we wait for the per-minute window instead of routing elsewhere
+            # tokens reserved for search-tool results until real ones are measured
+            "tool_overhead_provisional": 1000,
+            # longest we wait for the per-minute window instead of routing elsewhere
+            "max_wait_seconds": 75,
             "tokens_per_word": 2.0,
-            "rules_scoping": "all",          # all | groq | off  (see data/rules/profiles.json)
+            # all | groq | off  (see data/rules/profiles.json)
+            "rules_scoping": "all",
             "groq_context": 131072, "groq_tpd": 200000, "groq_rpm": 30, "groq_rpd": 1000,
+            "nvidia_context": 131072, "nvidia_rpm": 0,
             "gemini_context": 1048576,
-            "gemini_min_output_tokens": 8192,    # Gemini counts hidden thinking inside the output limit: this minimum is reserved up front
-            "unknown_limits": "conservative",    # a model/project with no entry below is assumed no better than the strictest entry
+            # Gemini counts hidden thinking inside the output limit: this minimum is reserved up front
+            "gemini_min_output_tokens": 8192,
+            # a model/project with no entry below is assumed no better than the strictest entry
+            "unknown_limits": "conservative",
             # Gemini limits PER PROJECT AND MODEL. group "unverified" = every key whose project is not declared/observed (they are
             # assumed to share one quota); a declared project label gets its own entry; "*" would apply to every project.
             "gemini_limits": copy.deepcopy(GEMINI_LIMITS),
@@ -160,7 +177,19 @@ ENV_MAP = {
     "GROQ_REASONING_EFFORT": ("provider.groq_reasoning_effort", lambda v: str(v).strip()),
     "GROQ_TPM": ("provider.groq_tpm", int),
     "GROQ_REVISION_TPM": ("provider.groq_revision_tpm", int),
+    "GROQ_TPD": ("budget.groq_tpd", int),
+    "GROQ_RPM": ("budget.groq_rpm", int),
+    "GROQ_RPD": ("budget.groq_rpd", int),
+    "NVIDIA_MODEL": ("provider.nvidia_model", str),
+    "NVIDIA_TPM": ("provider.nvidia_tpm", int),
+    "NVIDIA_REVISION_TPM": ("provider.nvidia_revision_tpm", int),
+    "NVIDIA_RPM": ("budget.nvidia_rpm", int),
+    "NVIDIA_MIN_INTERVAL": ("provider.nvidia_min_interval", float),
     "GEMINI_MIN_INTERVAL": ("provider.gemini_min_interval", float),
+    "GEMINI_GROUNDING_RETRY_HOURS": ("research.grounding_retry_hours", float),
+    "BUDGET_TARGET_HEADROOM": ("budget.target_headroom", float),
+    "BUDGET_FLOOR_HEADROOM": ("budget.floor_headroom", float),
+    "BUDGET_HARD_CEILING": ("budget.hard_ceiling", float),
 }
 
 

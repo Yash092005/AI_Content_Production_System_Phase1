@@ -3,7 +3,7 @@ import time
 
 from app.ai import budget
 from app.ai.base import ApiError, OutputTruncated, post_json
-from app.ai.health import classify, parse_wait
+from app.ai.health import limit_unit, classify, parse_wait
 from app.ai.quota import GROUPS
 from app.config import runtime
 from app.metrics.usage import LOG
@@ -109,13 +109,28 @@ class GroqClient:
         except Exception as e:
             info = classify(e)
             LOG.record(**row, ok=False, error=f"{info['kind']}: {e}", duration_s=round(time.time() - t0, 2))
-            budget.TRACKER.settle("groq", model, rid, 0, group=group)
+            budget.TRACKER.settle("groq", model, rid, 0, group=group, failed=True,
+                                  counted=budget.request_consumes_quota(e, "groq"))
             GROUPS.observe_from_error("groq", self.key_id, e)           # a Groq limit error names the organisation
-            budget.TRACKER.note_limit_hit("groq", model, info["kind"], group=self.group)
+            budget.TRACKER.note_limit_hit("groq", model, info["kind"], group=self.group, unit=limit_unit(e))
             raise
         u = data.get("usage") or {}
-        total = u.get("total_tokens") or ((u.get("prompt_tokens") or 0) + (u.get("completion_tokens") or 0))
-        budget.TRACKER.settle("groq", model, rid, total or est, group=group)
+        details = u.get("prompt_tokens_details") or {}
+        raw_cached = details.get("cached_tokens") if details.get("cached_tokens") is not None else u.get("cached_tokens")
+        cached = max(0, int(raw_cached)) if raw_cached is not None else 0
+        raw_prompt = u.get("prompt_tokens")
+        raw_comp = u.get("completion_tokens")
+        raw_total = u.get("total_tokens")
+        has_usage = any(v is not None for v in (raw_total, raw_prompt, raw_comp))
+        if raw_total is not None:
+            total = max(0, int(raw_total))
+        elif has_usage:
+            total = max(0, int(raw_prompt or 0)) + max(0, int(raw_comp or 0))
+        else:
+            total = 0
+        # Groq's prompt caching docs state cached tokens do not count toward rate limits.
+        billable = max(0, total - cached) if has_usage else est
+        budget.TRACKER.settle("groq", model, rid, billable, group=group)
         h = meta.get("headers") or {}
         remaining = h.get("x-ratelimit-remaining-tokens")
         try:
@@ -123,10 +138,9 @@ class GroqClient:
                                    parse_wait(h.get("x-ratelimit-reset-tokens", ""), bare=True), group=group)
         except ValueError:
             pass
-        details = u.get("prompt_tokens_details") or {}
         LOG.record(**row, ok=not truncated, error="truncated: hit the output cap" if truncated else None,
-                   prompt_tokens=u.get("prompt_tokens"), completion_tokens=u.get("completion_tokens"),
-                   total_tokens=total or None, cached_tokens=details.get("cached_tokens") or u.get("cached_tokens"),
+                   prompt_tokens=raw_prompt, completion_tokens=raw_comp,
+                   total_tokens=total if has_usage else None, cached_tokens=cached if raw_cached is not None else None,
                    remaining_tokens=int(float(remaining)) if remaining not in (None, "") else None,
                    duration_s=round(time.time() - t0, 2))
         if truncated:
