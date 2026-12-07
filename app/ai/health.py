@@ -110,7 +110,10 @@ class Health:
         """`scope` says what rests: a verified quota group (every key in it) or a single unverified key (see app.ai.quota)."""
         info = classify(exc)
         kind, wait = info["kind"], info["retry_after"]
-        key = (provider, model, scope)
+        # Backend overload (5xx/timeout) is model-wide, not per-key; cooling "*" prevents
+        # hammering all unverified keys on the same overloaded model.
+        effective_scope = "*" if kind == "overload" else scope
+        key = (provider, model, effective_scope)
         with self._lock:
             prev = self._cool.get(key, {})
             strikes = prev.get("strikes", 0) + 1
@@ -129,7 +132,7 @@ class Health:
             if seconds:
                 self._cool[key] = {"until": self.clock() + seconds, "kind": kind, "strikes": strikes,
                                    "reason": str(exc)[:120]}
-                self.events.append(f"{provider}/{model} [{scope}]: {kind}, resting {int(seconds)}s")
+                self.events.append(f"{provider}/{model} [{effective_scope}]: {kind}, resting {int(seconds)}s")
                 del self.events[:-50]
         info["cooldown_s"] = seconds
         return info
@@ -137,6 +140,7 @@ class Health:
     def note_success(self, provider, model, scope="*"):
         with self._lock:
             self._cool.pop((provider, model, scope), None)
+            self._cool.pop((provider, model, "*"), None)
 
     def cooling(self, provider, model, scope="*"):
         """Seconds this provider/model/scope should still rest (0 = available)."""

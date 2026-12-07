@@ -291,6 +291,23 @@ class NvidiaFallbacks(RouterBase):
         self.assertEqual(len(n.calls), 1)
         self.assertIsNotNone(out)
 
+    def test_overload_503_rests_model_across_unverified_keys_without_key_storm(self):
+        k1 = H.Stub("gemini", model="gemini-3.6-flash", key_id="k1",
+                    default=lambda *a: H.api_error(503, "high demand"))
+        k2 = H.Stub("gemini", model="gemini-3.6-flash", key_id="k2",
+                    default=lambda *a: H.api_error(503, "high demand"))
+        k3 = H.Stub("gemini", model="gemini-3.6-flash", key_id="k3",
+                    default=lambda *a: H.api_error(503, "high demand"))
+        pool = KeyPool("gemini", [k1, k2, k3])
+        q = H.Stub("groq", model="openai/gpt-oss-120b")
+        r = self.router(pool, q)
+        out = r.generate("p", system="s", stage="qa")
+        self.assertIsNotNone(out)
+        self.assertEqual(len(k1.calls), 1)
+        self.assertEqual(len(k2.calls), 0)
+        self.assertEqual(len(k3.calls), 0)
+        self.assertEqual(len(q.calls), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

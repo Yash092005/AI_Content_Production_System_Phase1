@@ -10,8 +10,10 @@ except ImportError:  # pragma: no cover - the app still works, with a simpler re
     _md = None
 
 _LEADING = re.compile(
-    r"^\s*(?:please\s+)?(?:create|write|generate|make|draft)\s+(?:me\s+)?(?:an?\s+)?"
-    r"(?:(?:website|web|seo)\s+)?(?:blog\s+post|blog|article|page|post)?\s*(?:on|about|for)?\s*",
+    r"^\s*(?:please\s+)?(?:can\s+you\s+)?(?:create|write|generate|make|draft|explain|describe|outline|provide|give\s+me)\s+"
+    r"(?:me\s+)?(?:an?\s+)?(?:(?:short|brief|quick|concise|detailed|in-depth|comprehensive)\s+)?"
+    r"(?:(?:website|web|seo)\s+)?(?:blog\s+post|blog|article|page|post|overview|guide|summary|introduction)?\s*"
+    r"(?:on|about|for|of|explaining|covering)?\s*",
     re.I,
 )
 
@@ -21,6 +23,19 @@ def guess_title(request, fallback="Untitled draft"):
     if not t:
         return fallback
     return t[:1].upper() + t[1:]
+
+
+def extract_title(markdown_text, request=None, fallback="Untitled draft"):
+    """Prefer the draft's leading H1 heading; fall back to a cleaned request title."""
+    for line in str(markdown_text or "").splitlines():
+        s = line.strip()
+        if not s or s.startswith("<!--"):
+            continue
+        m = re.match(r"^#\s+(.+)$", s)
+        if m:
+            return m.group(1).strip().strip("#").strip() or guess_title(request, fallback)
+        break
+    return guess_title(request, fallback)
 
 
 def sanitize(fragment):
@@ -135,7 +150,17 @@ footer{text-align:center;color:#8a8fae;font-size:13px;padding:0 0 36px}
 
 
 def build_page(title, markdown_text, reading_wpm=200):
-    body, toc = render_markdown(markdown_text)
+    lines = str(markdown_text or "").splitlines()
+    # Avoid duplicating a leading H1 in the article body when it is already shown in the hero banner.
+    for idx, line in enumerate(lines):
+        s = line.strip()
+        if not s or s.startswith("<!--"):
+            continue
+        if re.match(r"^#\s+.+$", s):
+            lines.pop(idx)
+        break
+    body_md = "\n".join(lines).lstrip("\n")
+    body, toc = render_markdown(body_md)
     words = count_words(markdown_text)
     mins = max(1, round(words / reading_wpm))
     toc_html = "".join(f'<a data-level="{int(t["level"])}" href="#{html.escape(t["id"])}">{html.escape(t["name"])}</a>' for t in toc)

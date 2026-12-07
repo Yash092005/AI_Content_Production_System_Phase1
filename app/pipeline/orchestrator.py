@@ -2,7 +2,7 @@ from app.strategy import (develop_strategy, framework_block, framework_block_com
                           research_depth_note, length_info, length_gate_issues, recommended_claims, DEFAULT_LENGTH, layout_prompt, layout_spec,
                           revamp_coverage_issues, revamp_coverage_block)
 from app.strategy.frameworks import labels_to_markers
-from app.qa.flagged import flagged_quotes, remove_flagged_sentences, process_wording_issues
+from app.qa.flagged import flagged_quotes, remove_flagged_sentences, process_wording_issues, internal_heading_issues
 from app.reference.profile import style_block, style_block_compact
 from app.reference.engine import analyse_reference, copy_issues, public_view, style_warnings, usable as usable_reference
 from app.config import runtime
@@ -533,15 +533,44 @@ def _parse_json(text):
     return {"raw": text}
 
 
+_SLOT_TITLES = {
+    "direct_answer": "Overview",
+    "context_or_background": "Background",
+    "core_topic_details": "Key Details",
+    "practical_or_reader_guidance": "Practical Guidance",
+    "faq": "Frequently Asked Questions",
+    "conclusion": "Conclusion",
+    "hero_value": "Overview",
+    "value_proposition": "Why It Matters",
+    "benefits": "Key Benefits",
+    "proof_or_trust": "Verified Proof",
+    "differentiators": "What Sets This Apart",
+    "problem_or_need": "The Challenge",
+    "solution": "The Solution",
+    "how_it_works": "How It Works",
+    "cta": "Next Steps",
+}
+
+
+def _humanize_section_name(name):
+    s = str(name or "").strip()
+    low = s.lower()
+    if low in _SLOT_TITLES:
+        return _SLOT_TITLES[low]
+    if re.match(r"^[a-z0-9]+(?:_[a-z0-9]+)+$", low):
+        return " ".join(part.capitalize() for part in low.split("_"))
+    return s
+
+
 def _normalize_new_content_sections(blueprint, content_type, level):
     """Keep AI-generated blueprints topic-specific while guaranteeing the minimum useful structure.
 
-    This is intentionally small: it never replaces the model's section choices. It only adds missing
-    closing/FAQ slots that make the requested content type usable and auditable.
+    This is intentionally small: it never replaces the model's section choices. It normalizes any
+    leaked internal snake_case slot names into readable headings and adds missing closing/FAQ slots.
     """
     if not isinstance(blueprint, dict) or not isinstance(blueprint.get("sections"), list):
         return blueprint
-    sections = [str(x).strip()
+    sections = [_humanize_section_name(x)
                 for x in blueprint.get("sections", []) if str(x).strip()]
     lower = {re.sub(r"[^a-z0-9]+", " ", x.lower()).strip() for x in sections}
     if content_type == "Blog":
@@ -1088,8 +1117,10 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
            if service_intent else
            "8. This is unrelated New Content. Do not add Naman Darshan, Naman services, brand-service descriptions, customer-support CTAs, booking language, or other commercial brand content unless the user request explicitly asks for it.\n")
         + "9. If official timings are not in VERIFIED CLAIMS, give no clock times.\n"
-        + "10. In Revamp mode preserve every source section slot and their order. Do not remove, merge, rename, or replace source sections; rewrite their contents in place. Do not add layout notes to the published content. Output EVERY section from the Blueprint\"sections\" list as a visible heading, using the section name verbatim. If a section depends on unverified service details, keep the heading and use a short neutral verification-pending note instead of dropping the section.\n"
-        "11. Never describe the service in wording that implies priority access, faster entry, reduced waiting or skipping queues.\n"
+        + ("10. In Revamp mode preserve every source section slot and their order. Do not remove, merge, rename, or replace source sections; rewrite their contents in place. Do not add layout notes to the published content. Output EVERY section from the Blueprint\"sections\" list as a visible heading, using the section name verbatim. If a section depends on unverified service details, keep the heading and use a short neutral verification-pending note instead of dropping the section.\n"
+           if mode == "Revamp" else
+           "10. Start the article with a concise, natural `# Title` headline (H1) rather than copying the user prompt verbatim. Use natural reader-facing `##` headings for every section and never output internal snake_case slot keys.\n")
+        + "11. Never describe the service in wording that implies priority access, faster entry, reduced waiting or skipping queues.\n"
         "12. Approved brand terminology is vocabulary only. It does NOT prove temple-specific service availability.\n"
         + ("13. SERVICE AVAILABILITY IS UNVERIFIED for this page. Do not promote Guided VIP Darshan, VIP Darshan Assistance, "
            "Naman service availability, Pandit/guide/coordinator assignment, booking/confirmation, pricing, inclusions, "
@@ -1273,8 +1304,10 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
                 draft, strategy, mode)
         if not qc("framework_stages"):
             framework_issues = []
-        heading_issues = process_wording_issues(
-            draft) if mode == "New Content" and qc("process_wording") else []
+        heading_issues = (
+            (process_wording_issues(draft) if qc("process_wording") else [])
+            + internal_heading_issues(draft)
+        ) if mode == "New Content" else []
         reference_copy = copy_issues(
             draft, ref_used) if ref_used and qc("reference_copy") else []
         reference_warns = style_warnings(

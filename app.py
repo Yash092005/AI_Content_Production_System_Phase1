@@ -16,7 +16,7 @@ from app.ui import components as ui
 from app.ui import config_page
 from app.ui.auth import MAX_ATTEMPTS, configured_password, provider_status, verify
 from app.ui.brand import favicon
-from app.ui.preview import build_page, guess_title
+from app.ui.preview import build_page, extract_title, guess_title
 from app.ui.theme import CSS
 from app.version import __version__
 
@@ -456,7 +456,7 @@ def render_pipeline_results():
             t_ref = _tabs.get("🔗 Reference")
             draft = result.get("draft", "")
             clean_draft = strip_stage_markers(labels_to_markers(draft))   # framework stage markers are hidden comments: never ship them
-            title = guess_title(meta.get("request"))
+            title = extract_title(clean_draft, meta.get("request"))
 
             with t_prev:
                 if draft:

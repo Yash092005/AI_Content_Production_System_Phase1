@@ -151,11 +151,13 @@ class NvidiaClient:
 
         t0, meta = time.time(), {}
 
+        timeout = float(runtime.get("provider.nvidia_timeout", "NVIDIA_TIMEOUT", 120.0) or 120.0)
         try:
             data = post_json(
                 URL,
                 payload,
                 headers,
+                timeout=timeout,
                 retries=0 if opts.get("planned") else self.retries,
                 meta=meta,
                 before_attempt=lambda: _pace_nvidia(gap),

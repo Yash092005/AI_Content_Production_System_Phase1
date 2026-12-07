@@ -163,9 +163,11 @@ class Router:
         return self.groups.cooldown_scope(cand.provider, cand.key)
 
     def _rest(self, cand):
-        """Seconds this key (or its verified quota group) still rests (0 = usable)."""
-        rest = self.health.cooling(
-            cand.provider, cand.model, self._scope(cand))
+        """Seconds this key (or its verified quota group / overloaded model) still rests (0 = usable)."""
+        rest = max(
+            self.health.cooling(cand.provider, cand.model, self._scope(cand)),
+            self.health.cooling(cand.provider, cand.model, "*"),
+        )
         if cand.pool is not None:
             rest = max(rest, cand.pool.key_rest(cand.client, cand.model))
         return rest

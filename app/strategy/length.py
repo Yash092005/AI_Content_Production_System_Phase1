@@ -117,6 +117,13 @@ def length_gate_issues(draft, level, content_type, mode, evidence_status="not_ap
                 f"for the {level} target of ~{target}. Resolve evidence depth before publishing; do not pad or invent facts."
             )
         return [message]
+    if level == "Short":
+        maximum = _lo_hi(target)[1]
+        if words > maximum:
+            return [
+                f"Length requirement exceeded: draft is {words} words; maximum acceptable length for {level} "
+                f"(target ~{target}) is about {maximum} words. Tighten and condense without dropping verified facts."
+            ]
     return []
 
 
@@ -206,4 +213,6 @@ def length_info(draft, level, content_type, mode):
     if words and words < int(t * min_ratio()):
         warns.append(f"Draft is {words} words, below the ~{t} word target for {level}. Research found limited verified "
                      "material. Add trusted facts under Advanced inputs, or run again with Fresh run for a deeper search.")
+    elif level == "Short" and words > _lo_hi(t)[1]:
+        warns.append(f"Draft is {words} words, above the ~{t} word target for {level} (max ~{_lo_hi(t)[1]} words).")
     return info, warns

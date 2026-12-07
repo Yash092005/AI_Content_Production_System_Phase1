@@ -103,5 +103,16 @@ class JsonFields(unittest.TestCase):
         self.assertTrue(validate.validate(cfg)[0])
 
 
+class PreviewTitle(unittest.TestCase):
+    def test_extract_title_prefers_leading_h1_and_avoids_duplicate_in_page(self):
+        from app.ui.preview import build_page, extract_title, guess_title
+        md = "# How Database Indexing Speeds Up Queries\n\n## Overview\nIndexes speed up lookups."
+        title = extract_title(md, "Write a short overview of how database indexing improves query performance.")
+        self.assertEqual(title, "How Database Indexing Speeds Up Queries")
+        html_page = build_page(title, md)
+        self.assertEqual(html_page.count("How Database Indexing Speeds Up Queries"), 2)  # <title> and hero <h1> only
+        self.assertEqual(guess_title("Explain a short overview of how database indexing works."), "How database indexing works")
+
+
 if __name__ == "__main__":
     unittest.main()

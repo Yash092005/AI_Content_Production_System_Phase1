@@ -260,6 +260,10 @@ class CapsAndCalibration(unittest.TestCase):
     def test_cap_for_qa_is_small(self):
         self.assertLessEqual(out_cap_for("qa"), 1000)
 
+    def test_short_research_and_blueprint_caps_do_not_shrink_below_base(self):
+        self.assertGreaterEqual(out_cap_for("research", 450, "groq", UsageLog()), 2000)
+        self.assertGreaterEqual(out_cap_for("blueprint", 450, "nvidia", UsageLog()), 2000)
+
     def test_measured_output_replaces_the_default_after_enough_samples(self):
         usage = UsageLog()
         for _ in range(4):

@@ -525,5 +525,48 @@ class PauseAndResume(Base):
         self.assertIn("message", r["paused"])
 
 
+class EditorialQualityFixes(unittest.TestCase):
+    def setUp(self):
+        H.reset_state()
+
+    def test_normalize_new_content_sections_humanizes_internal_slot_keys(self):
+        bp = {
+            "sections": [
+                "direct_answer",
+                "context_or_background",
+                "core_topic_details",
+                "practical_or_reader_guidance",
+            ]
+        }
+        out = O._normalize_new_content_sections(bp, "Blog", "Short")
+        self.assertEqual(
+            out["sections"],
+            ["Overview", "Background", "Key Details", "Practical Guidance", "Frequently Asked Questions", "Conclusion"],
+        )
+
+    def test_internal_schema_headings_block_ready_to_ship_even_when_ai_qa_passes(self):
+        from app.qa.flagged import internal_heading_issues
+        bad_draft = "## direct_answer\n" + H.WORDS
+        self.assertTrue(internal_heading_issues(bad_draft))
+
+        g = H.Stub("gemini", "model-a", script={
+            "generate": [bad_draft],
+            "revise": [bad_draft],
+            "qa": ["PASS", "PASS"],
+        })
+        r = O.run_pipeline(REQUEST, "New Content", clients={"gemini": g, "reasoning": g}, length="Short")
+        self.assertEqual(r["qa"]["status"], "FAIL")
+        self.assertTrue(any("internal schema key" in x for x in r["qa"]["issues"]))
+
+    def test_short_upper_word_limit_blocks_ready_to_ship(self):
+        from app.strategy.length import length_gate_issues
+        over = " ".join(["word"] * 581)
+        issues = length_gate_issues(over, "Short", "Blog", "New Content")
+        self.assertTrue(issues)
+        self.assertIn("581", issues[0])
+        # Revamp must remain unaffected
+        self.assertEqual(length_gate_issues(over, "Short", "Blog", "Revamp"), [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -8,6 +8,11 @@ _QUOTE = re.compile(r'[“"‘]([^”"’]{25,}?)[”"’]')
 _WHY = re.compile(r"unverified|unsupported|no (?:authoritative )?(?:source|evidence)|not (?:in|supported)", re.I)
 _PROCESS_HEADING = re.compile(r"\b(?:based on (?:the )?(?:verified|available)|verified (?:information|claims|facts)|"
                               r"according to the (?:blueprint|evidence))\b", re.I)
+_SNAKE_HEADING = re.compile(r"^[a-z0-9]+(?:_[a-z0-9]+)+$")
+_INTERNAL_SLOTS = {
+    "direct_answer", "context_or_background", "core_topic_details", "practical_or_reader_guidance",
+    "hero_value", "value_proposition", "proof_or_trust", "problem_or_need", "how_it_works",
+}
 
 
 def _norm(s):
@@ -57,6 +62,18 @@ def remove_flagged_sentences(draft, issues):
     resolved = [i for i in issues if any(q in str(i) for _, q in quotes) and any(
         _norm(r) and (_norm(r) in _norm(q) or _norm(q) in _norm(r)) for _, q in quotes for r in removed)]
     return text, removed, resolved
+
+
+def internal_heading_issues(draft):
+    """Detect headings that expose internal blueprint/layout snake_case schema keys."""
+    out = []
+    for line in str(draft or "").split("\n"):
+        if line.lstrip().startswith("#"):
+            heading = line.strip("# ").strip()
+            low = heading.lower()
+            if _SNAKE_HEADING.match(low) or low in _INTERNAL_SLOTS:
+                out.append(f"Heading exposes internal schema key: '{heading}'. Use a natural reader-facing heading.")
+    return out
 
 
 def process_wording_issues(draft):

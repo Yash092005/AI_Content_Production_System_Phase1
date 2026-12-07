@@ -370,8 +370,9 @@ def out_cap_for(stage, target_words=None, provider=None, usage=None):
     else:
         base = BASE_OUT_CAP.get(stage, 1500)
         if stage in ("research", "research_blueprint", "blueprint") and target_words:
-            # a longer piece needs more evidence claims
-            base = int(base * (0.7 + 0.3 * target_words / DEFAULT_WORDS))
+            # A longer piece needs more evidence claims; never shrink below BASE_OUT_CAP on Short
+            # so reasoning/tool models have enough room for structured JSON output.
+            base = max(base, int(base * (0.7 + 0.3 * target_words / DEFAULT_WORDS)))
     seen = usage.completion_p90(provider, stage) if provider else None
     if seen:   # measured: 1.5 x the 90th percentile, kept within half..double of the default
         base = int(min(max(seen * 1.5, base * 0.5), base * 2))

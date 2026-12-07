@@ -450,6 +450,22 @@ class NvidiaCalls(unittest.TestCase):
         self.assertEqual(out, "ok")
         self.assertEqual(len(pace_calls), 2)
 
+    def test_nvidia_respects_configured_timeout(self):
+        seen_timeouts = []
+
+        def fake_post(url, payload, headers, timeout=120, retries=0, meta=None, before_attempt=None):
+            seen_timeouts.append(timeout)
+            return {
+                "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+            }
+
+        with mock.patch.dict(os.environ, {"NVIDIA_TIMEOUT": "45", "NVIDIA_MIN_INTERVAL": "0"}), \
+             mock.patch("app.ai.nvidia_client.post_json", fake_post):
+            out = self.client().generate("hi", stage="qa", max_tokens=100, planned=True)
+        self.assertEqual(out, "ok")
+        self.assertEqual(seen_timeouts, [45.0])
+
 
 if __name__ == "__main__":
     unittest.main()
