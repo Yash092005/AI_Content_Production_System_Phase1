@@ -202,7 +202,9 @@ class Router:
         # up web evidence. Pass 2 adds unconfirmed grounding probes. Pass 3: degraded, flagged routes.
         for allow_probe, allow_degraded in ((False, False), (True, False), (True, True)):
             waited = False
+            rechecked = False
             while True:
+                t_pass = self.tracker.clock()
                 for text in variants:
                     for cand, plan in self._eligible(stage, system, text, target_words, pol, shortfalls, groq_system,
                                                      allow_probe, allow_degraded, failed):
@@ -213,6 +215,10 @@ class Router:
                         if out is not None:
                             return out
                         failed.add(cand.label)
+                if not rechecked and (self.tracker.clock() - t_pass) >= 15.0:
+                    rechecked = True
+                    shortfalls.clear()
+                    continue
                 wait = min(
                     (p.wait_s for p in shortfalls if p.wait_s), default=0)
                 if wait and not waited and not allow_probe and wait <= pol.max_wait:

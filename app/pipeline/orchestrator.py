@@ -1406,7 +1406,7 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
                         )
                     return text + blocks + f"CURRENT DRAFT:\n{draft}"
                 draft = call("revise", fit_prompt("revise", revision_system, [lambda: build_det_revise(0), lambda: build_det_revise(1),
-                                                                              lambda: build_det_revise(2)], trims), system_override=revision_system)
+                                                                              lambda: build_det_revise(2)], trims, alts=(1, 2)), system_override=revision_system)
             except Exception as e:
                 qa["status"] = "FAIL"
                 qa["error"] = f"Revision call failed after deterministic QA: {e}"

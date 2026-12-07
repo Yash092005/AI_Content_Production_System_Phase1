@@ -308,6 +308,23 @@ class NvidiaFallbacks(RouterBase):
         self.assertEqual(len(k3.calls), 0)
         self.assertEqual(len(q.calls), 1)
 
+    def test_rechecks_eligibility_after_slow_failure_clears_minute_window(self):
+        # Groq is initially blocked by recent 25k-token usage in the 60s window.
+        self.tracker.reserve("groq", "openai/gpt-oss-120b", 25000, group="groq:unverified")
+        g = H.Stub("gemini", model="gemini-3.6-flash",
+                   default=lambda *a: H.api_error(503, "high demand"))
+
+        def slow_nvidia(*a):
+            self.clock.t += 120.0  # 120s timeout clears Groq's 60s TPM window
+            return H.api_error(503, "timeout")
+
+        n = H.Stub("nvidia", model="mistralai/mistral-large-4-1t-a52b", default=slow_nvidia)
+        q = H.Stub("groq", model="openai/gpt-oss-120b")
+        r = self.router(g, q, n)
+        out = r.generate("p", system="s", stage="blueprint")
+        self.assertIsNotNone(out)
+        self.assertEqual(len(q.calls), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

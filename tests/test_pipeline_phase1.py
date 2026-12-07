@@ -567,6 +567,30 @@ class EditorialQualityFixes(unittest.TestCase):
         # Revamp must remain unaffected
         self.assertEqual(length_gate_issues(over, "Short", "Blog", "Revamp"), [])
 
+    def test_det_revise_forwards_compact_prompt_to_router(self):
+        bad_draft = "## direct_answer\n" + H.WORDS
+        g = H.Stub("gemini", "model-a", script={
+            "generate": [bad_draft],
+            "revise": [H.WORDS],
+            "qa": ["PASS"],
+        })
+        from app.ai.router import Router
+        router = Router(g, H.Stub("groq", "oss-120b", search=True))
+        seen_alts = []
+        orig_gen = router.generate
+
+        def spy_gen(prompt, system=None, stage=None, alt_prompts=None, **kw):
+            if stage == "revise":
+                seen_alts.extend(alt_prompts or [])
+            return orig_gen(prompt, system=system, stage=stage, alt_prompts=alt_prompts, **kw)
+
+        router.generate = spy_gen
+        clients = {k: router for k in ("gemini", "reasoning", "context", "research", "generation", "qa")}
+        with mock.patch.dict(os.environ, {"PIPELINE_CACHE": "off"}):
+            r = O.run_pipeline(REQUEST, "New Content", clients=clients, length="Short")
+        self.assertEqual(r["status"], "COMPLETE")
+        self.assertEqual(len(seen_alts), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
