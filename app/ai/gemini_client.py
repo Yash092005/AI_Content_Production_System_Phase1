@@ -3,6 +3,7 @@ import time
 
 from app.ai import budget
 from app.ai.base import ApiError, OutputTruncated, CapabilityUnavailable, post_json
+from app.ai.fallback import EmptyResponseError
 from app.ai.health import limit_unit, HEALTH, classify, grounding_allowed, grounding_policy
 from app.ai.quota import GROUPS
 from app.config import runtime
@@ -183,7 +184,10 @@ class GeminiClient:
 
     @staticmethod
     def _text(data):
-        cand = data["candidates"][0]
-        text = "".join(p.get("text", "") for p in cand["content"]["parts"])
+        try:
+            cand = data["candidates"][0]
+            text = "".join(p.get("text", "") for p in cand["content"]["parts"])
+        except (KeyError, IndexError, TypeError, AttributeError) as e:
+            raise EmptyResponseError("Gemini returned a malformed response structure") from e
         truncated = str(cand.get("finishReason", "")).upper() == "MAX_TOKENS"
         return text, truncated

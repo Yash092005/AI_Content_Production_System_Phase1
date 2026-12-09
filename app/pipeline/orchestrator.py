@@ -12,7 +12,7 @@ from app.research.engine import research
 from app.rules.loader import (load_rules, rules_status, all_rules_loaded, build_system_prompt, build_stage_system_prompt,
                               rules_scoping_mode)
 from app.strategy.length import target_words as _target_words
-from app.pipeline.source_digest import extraction_prompt, build_digest, digest_block
+from app.pipeline.source_digest import extraction_prompt, build_digest, digest_block, split_units
 from app.ai.base import ProvidersUnavailable
 from app.ai.keys import STAGE_PURPOSE
 from app.ai import get_clients
@@ -601,6 +601,7 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
     progress = progress if progress is not None else {}
 
     def notify(stage, state):
+        progress.setdefault("stages", {})[stage] = state
         if on_stage:
             try:
                 on_stage(stage, state)
@@ -895,13 +896,41 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
         research_json = _parse_json(research_raw)
         notes = research_json.get("research_notes", research_raw) if isinstance(
             research_json, dict) else research_raw
-        blueprint = _parse_json(call("blueprint", (
+        full_bp_prompt = (
             f"Mode: {mode}\nTask: {request}\n{layout_prompt(strategy['content_type'], length, mode)}\n"
             f"Research (JSON: verified claims, claims to verify, notes):\n{research_raw}\n{src_block}"
             "Return a JSON blueprint with keys sections, required_information, claims_to_verify, verified_claims, needs_input. "
             "Keep every verified_claims entry from the research exactly as given (claim, source_url, evidence_excerpt) "
             "and add none that the research does not contain."
-            + _ground_rules(request_service) + dispo)))
+            + _ground_rules(request_service) + dispo
+        )
+        revamp_sections = (
+            (_source_revamp_sections(source) or [t.lstrip("# ").strip() for t, is_h in split_units(source) if is_h])
+            if (mode == "Revamp" and source) else []
+        )
+        compact_research = (
+            json.dumps({
+                "verified_claims": research_json.get("verified_claims", []),
+                "claims_to_verify": research_json.get("claims_to_verify", []),
+                "research_notes": _compact(research_json.get("research_notes", ""), 900),
+            }, ensure_ascii=False)
+            if isinstance(research_json, dict) else _compact(research_raw, 2400)
+        )
+        compact_src = (
+            (f"\nSOURCE SECTIONS TO PRESERVE: {json.dumps(revamp_sections, ensure_ascii=False)}\n" if revamp_sections else "")
+            + (block if (block and len(block) < len(src_block)) else source_block(_compact(source, 1600)))
+        )
+        compact_bp_prompt = (
+            f"Mode: {mode}\nTask: {request}\n{layout_prompt(strategy['content_type'], length, mode)}\n"
+            f"Research (JSON: verified claims, claims to verify, notes):\n{compact_research}\n{compact_src}"
+            "Return a JSON blueprint with keys sections, required_information, claims_to_verify, verified_claims, needs_input. "
+            "Keep every verified_claims entry from the research exactly as given (claim, source_url, evidence_excerpt) "
+            "and add none that the research does not contain."
+            + _ground_rules(request_service) + dispo
+        )
+        blueprint = _parse_json(call("blueprint", fit_prompt(
+            "blueprint", system, [lambda: full_bp_prompt, lambda: compact_bp_prompt], trims
+        )))
         if isinstance(blueprint, dict) and isinstance(research_json, dict):
             for k in ("verified_claims", "claims_to_verify", "needs_input"):
                 if not blueprint.get(k) and research_json.get(k):
@@ -965,12 +994,17 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
             "target_words": target,
         }
         if live and current_count < minimum:
+            existing_claim_texts = list(dict.fromkeys(
+                str(c.get("claim", c)).strip() if isinstance(c, dict) else str(c).strip()
+                for c in (blueprint.get("verified_claims", []) or [])
+                if (c.get("claim", c) if isinstance(c, dict) else c)
+            ))
             expansion_prompt = (
                 f"Evidence expansion for: {request}\n"
                 f"Content type: {strategy['content_type']}. Target: about {target} words.\n"
                 f"Current verified claims: {current_count}. We need additional source-backed evidence without repeating these claims.\n"
                 f"Existing sections: {json.dumps(blueprint.get('sections', []), ensure_ascii=False)}\n"
-                f"Existing verified claims: {json.dumps(blueprint.get('verified_claims', []), ensure_ascii=False)}\n"
+                f"Existing claims (do not repeat): {_compact(json.dumps(existing_claim_texts, ensure_ascii=False), 1200)}\n"
                 "Search authoritative sources for additional distinct facts that genuinely support the requested sections. "
                 "Return ONLY JSON with keys verified_claims, claims_to_verify, research_notes. "
                 "Each verified_claims item MUST contain claim, source_url and evidence_excerpt. "
@@ -1019,6 +1053,7 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
                 evidence_sufficiency["expansion_error"] = str(e)
                 evidence_sufficiency["expansion_status"] = "failed"
                 evidence_sufficiency["continuation"] = "restricted"
+                progress.setdefault("stages", {})["research_blueprint"] = "degraded"
     blueprint["evidence_sufficiency"] = evidence_sufficiency
 
     # In New Content mode, brand/commercial setup fields are optional. They must not
@@ -1346,7 +1381,14 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
         if deterministic_issues:
             qa["model_verdict"] = ""
             qa["evaluated"] = live
-            if revisions >= max_revisions:
+            # If the only deterministic issue is a thin-evidence shortfall, revising cannot invent facts.
+            only_thin_shortfall = (
+                evidence_sufficiency.get("status") == "thin"
+                and length_issues
+                and set(deterministic_issues) == set(length_issues)
+                and any("Length requirement not met" in x for x in length_issues)
+            )
+            if revisions >= max_revisions or only_thin_shortfall:
                 qa["status"] = "FAIL"
                 break
             try:
@@ -1712,6 +1754,7 @@ def _run_pipeline_impl(request, mode, mandatory_removals=None, task_constraints=
                  for e in getattr(c, "events", [])]
     return {"fallbacks": fallbacks, "status": "PARTIAL" if partial else ("COMPLETE" if live else "MOCK_RUN"), "live": live, "rules": status,
             "blueprint": blueprint, "draft": draft, "qa": qa, "revisions": revisions, "strategy": strategy, "budget_trims": trims, "source_digest": (digest_report or None),
+            "stages": progress.get("stages", {}),
             "reference": ({**public_view(ref_info), "used": ref_used is not None} if ref_info is not None else None),
             "length": length_info(draft, length, strategy["content_type"], mode)[0]}
 
@@ -1738,6 +1781,7 @@ def run_pipeline(request, mode, mandatory_removals=None, task_constraints=None,
             used = progress.get("_clients") or {}
             result = {"status": "PAUSED", "live": True, "rules": {}, "blueprint": progress.get("blueprint", {}),
                       "draft": progress.get("draft", ""), "revisions": progress.get("revisions", 0),
+                      "stages": progress.get("stages", {}),
                       "fallbacks": [ev for c in {id(c): c for c in used.values()}.values() for ev in getattr(c, "events", [])],
                       "qa": {"status": "NOT_RUN", "issues": ["providers_at_capacity"], "evaluated": False},
                       "paused": {"stage": e.stage, "reasons": e.reasons, "retry_after": e.retry_after, "message": str(e)}}

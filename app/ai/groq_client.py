@@ -3,6 +3,7 @@ import time
 
 from app.ai import budget
 from app.ai.base import ApiError, OutputTruncated, post_json
+from app.ai.fallback import EmptyResponseError
 from app.ai.health import limit_unit, classify, parse_wait
 from app.ai.quota import GROUPS
 from app.config import runtime
@@ -103,8 +104,11 @@ class GroqClient:
         t0, meta = time.time(), {}
         try:
             data = self._post(payload, headers, model, meta, 0 if opts.get("planned") else self.retries)
-            choice = data["choices"][0]
-            text = choice["message"].get("content")
+            try:
+                choice = data["choices"][0]
+                text = choice["message"].get("content")
+            except (KeyError, IndexError, TypeError, AttributeError) as e:
+                raise EmptyResponseError("Groq returned a malformed response structure") from e
             truncated = choice.get("finish_reason") == "length"
         except Exception as e:
             info = classify(e)

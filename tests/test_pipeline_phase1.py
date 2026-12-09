@@ -591,6 +591,142 @@ class EditorialQualityFixes(unittest.TestCase):
         self.assertEqual(r["status"], "COMPLETE")
         self.assertEqual(len(seen_alts), 2)
 
+    def test_thin_evidence_shortfall_skips_futile_revision_and_tracks_degraded_stage(self):
+        short_62 = " ".join(["fact"] * 62)
+        g = H.Stub("gemini", "model-a", script={
+            "research_blueprint": [
+                H.blueprint_json(n=2),
+                RuntimeError("evidence expansion failed"),
+            ],
+            "generate": [short_62],
+            "qa": ["PASS"],
+        })
+        clients = {k: g for k in ("gemini", "reasoning", "context", "research", "generation", "qa")}
+        with mock.patch.dict(os.environ, {"PIPELINE_CACHE": "off"}):
+            r = O.run_pipeline(REQUEST, "New Content", clients=clients, length="Short")
+        self.assertEqual(r["qa"]["status"], "FAIL")
+        self.assertEqual(r["revisions"], 0)
+        self.assertEqual(len(g.of("revise")), 0)
+        self.assertEqual(r["stages"].get("research_blueprint"), "degraded")
+        self.assertTrue(any("Length requirement not met" in x for x in r["qa"]["issues"]))
+        # Compact expansion prompt omits bulky evidence_excerpt blobs
+        exp_prompt = g.of("research_blueprint")[1]["prompt"]
+        self.assertNotIn("evidence_excerpt\":", exp_prompt)
+
+    def test_consecutive_new_content_and_revamp_with_pause_and_resume_without_reextract(self):
+        # 1. Consecutive New Content run with Gemini 503 overload falling back to Groq/backup
+        g1 = H.Stub("gemini", "model-a", script={
+            "generate": [H.api_error(503, "high demand")],
+        })
+        q1 = H.Stub("groq", "oss-120b", search=True)
+        n1 = H.Stub("nvidia", "nim-a")
+        from app.ai.router import Router
+        r1_router = Router(g1, q1, nvidia=n1)
+        c1 = {k: r1_router for k in ("gemini", "reasoning", "context", "research", "generation", "qa")}
+        with mock.patch.dict(os.environ, {"PIPELINE_CACHE": "off"}):
+            res_new = O.run_pipeline(REQUEST, "New Content", clients=c1, length="Short")
+        self.assertEqual(res_new["status"], "COMPLETE")
+        self.assertEqual(len(n1.of("generate")), 1)
+
+        # 2. Followed immediately by Revamp that pauses at blueprint after extract+research,
+        # then resumes without re-running extract or research.
+        H.reset_state()
+        src = "\n\n".join(f"## Section {i}\n" + (f"Fact {i}: temple timings are 5 AM. " * 80) for i in range(1, 5))
+        g2 = H.Stub("gemini", "model-a", script={
+            "extract": ["Section 1 :: temple timings are 5 AM."],
+            "blueprint": [H.api_error(503, "busy")],
+        })
+        q2 = H.Stub("groq", "oss-120b", search=True, script={
+            "blueprint": [H.api_error(429, "rate limit")],
+        })
+        n2 = H.Stub("nvidia", "nim-a", script={
+            "blueprint": [TimeoutError("read timed out")],
+        })
+        r2_router = Router(g2, q2, nvidia=n2)
+        c2 = {k: r2_router for k in ("gemini", "reasoning", "context", "research", "generation", "qa")}
+        stage_cache = {}
+        with mock.patch.dict(os.environ, {"PIPELINE_CACHE": "off"}):
+            paused = O.run_pipeline("Revamp the page", "Revamp", source_text=src, clients=c2, stage_cache=stage_cache)
+        self.assertEqual(paused["status"], "PAUSED")
+        self.assertEqual(paused["paused"]["stage"], "blueprint")
+        research_calls_before = len(q2.of("research"))
+
+        # Clear cooldowns and resume Revamp from stage_cache: research must NOT repeat.
+        HEALTH.reset()
+        with mock.patch.dict(os.environ, {"PIPELINE_CACHE": "off"}):
+            resumed = O.run_pipeline("Revamp the page", "Revamp", source_text=src, clients=c2, stage_cache=stage_cache)
+        self.assertEqual(resumed["status"], "COMPLETE")
+        self.assertEqual(len(q2.of("research")), research_calls_before)
+
+    def test_revamp_blueprint_prefers_full_prompt_and_falls_back_to_compact_on_groq(self):
+        from app.ai.router import Router
+        from app.ai import budget
+        src = "\n\n".join(
+            f"## Section {i}\n" + (f"Fact {i}: temple timings are 5 AM and entry is free. " * 45)
+            for i in range(1, 5)
+        )
+        self.assertGreater(len(src), 8500)
+        verified = [{
+            "claim": "Temple opens at 5 AM daily.",
+            "source_url": "https://example.org/timings",
+            "evidence_excerpt": "The temple opens at 5 AM daily for morning darshan.",
+        }]
+        res_json = json.dumps({
+            "verified_claims": verified,
+            "claims_to_verify": ["Evening aarti time"],
+            "needs_input": [],
+            "research_notes": "Verified morning timings from official page.",
+        })
+
+        # 1. Full prompt is preferred when Gemini fits
+        g_ok = H.Stub("gemini", "model-a", script={
+            "extract": [src],  # rejected by digest (not clearly smaller)
+            "blueprint": [H.blueprint_json(n=1)],
+        })
+        q_ok = H.Stub("groq", "oss-120b", search=True, script={"research": [res_json]})
+        r_ok = Router(g_ok, q_ok)
+        c_ok = {k: r_ok for k in ("gemini", "reasoning", "context", "research", "generation", "qa")}
+        with mock.patch.dict(os.environ, {"PIPELINE_CACHE": "off"}):
+            out_ok = O.run_pipeline("Revamp the page", "Revamp", source_text=src, clients=c_ok)
+        self.assertEqual(out_ok["status"], "COMPLETE")
+        bp_full_prompt = g_ok.of("blueprint")[0]["prompt"]
+        self.assertIn(src[:200], bp_full_prompt)
+        self.assertNotIn("SOURCE SECTIONS TO PRESERVE:", bp_full_prompt)
+
+        # 2. When Gemini (503) and NVIDIA (timeout) fail, compact fallback fits Groq's 8,000 TPM budget
+        #    and preserves all verified claims, URLs, excerpts, Revamp headings, and brand rules.
+        H.reset_state()
+        g_fail = H.Stub("gemini", "model-a", script={
+            "extract": [src],
+            "research": [res_json],
+            "blueprint": [H.api_error(503, "busy")],
+        })
+        q_fb = H.Stub("groq", "oss-120b", search=True, script={
+            "research": [res_json],
+            "blueprint": [H.blueprint_json(n=1)],
+        })
+        n_fail = H.Stub("nvidia", "nim-a", script={"blueprint": [TimeoutError("read timed out")]})
+        r_fb = Router(g_fail, q_fb, nvidia=n_fail)
+        c_fb = {k: r_fb for k in ("gemini", "reasoning", "context", "research", "generation", "qa")}
+        with mock.patch.dict(os.environ, {"PIPELINE_CACHE": "off"}):
+            out_fb = O.run_pipeline("Revamp the page", "Revamp", source_text=src, clients=c_fb)
+        self.assertEqual(out_fb["status"], "COMPLETE")
+        self.assertEqual(len(q_fb.of("blueprint")), 1)
+        bp_call = q_fb.of("blueprint")[0]
+        bp_compact_prompt = bp_call["prompt"]
+        self.assertIn("SOURCE SECTIONS TO PRESERVE:", bp_compact_prompt)
+        for i in range(1, 5):
+            self.assertIn(f"Section {i}", bp_compact_prompt)
+        self.assertIn("Temple opens at 5 AM daily.", bp_compact_prompt)
+        self.assertIn("https://example.org/timings", bp_compact_prompt)
+        self.assertIn("The temple opens at 5 AM daily for morning darshan.", bp_compact_prompt)
+        self.assertIn("REVAMP TASK", bp_call["system"])
+        self.assertIn("BRAND CONSTITUTION", bp_call["system"])
+        # Verify the selected compact prompt fits within Groq's 8,000 TPM safe budget (80% ceiling)
+        p = budget.plan("groq", "oss-120b", "blueprint", bp_call["system"], bp_compact_prompt,
+                        tracker=budget.Tracker(), usage=budget.LOG)
+        self.assertTrue(p.fits(budget.policy().floor), p.describe())
+
 
 if __name__ == "__main__":
     unittest.main()

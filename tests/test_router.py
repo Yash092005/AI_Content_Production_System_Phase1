@@ -325,6 +325,22 @@ class NvidiaFallbacks(RouterBase):
         self.assertIsNotNone(out)
         self.assertEqual(len(q.calls), 1)
 
+    def test_providers_unavailable_includes_both_attempt_failures_and_budget_shortfalls(self):
+        # Groq is over TPM budget (shortfall), Gemini is resting, NVIDIA fails with overload ->
+        # ProvidersUnavailable must report BOTH the NVIDIA overload AND Groq's budget shortfall.
+        self.tracker.reserve("groq", "openai/gpt-oss-120b", 7500, group="groq:unverified")
+        self.health.note_error("gemini", "gemini-3.6-flash", H.api_error(503, "busy"), "gemini:unverified")
+        g = H.Stub("gemini", model="gemini-3.6-flash")
+        q = H.Stub("groq", model="openai/gpt-oss-120b")
+        n = H.Stub("nvidia", model="mistralai/mistral-large-4-1t-a52b",
+                   default=lambda *a: H.api_error(503, "overload"))
+        r = self.router(g, q, n)
+        with self.assertRaises(ProvidersUnavailable) as cm:
+            r.generate("p" * 20000, system="s" * 4000, stage="blueprint")
+        msg = str(cm.exception)
+        self.assertIn("nvidia/mistralai/mistral-large-4-1t-a52b", msg)
+        self.assertIn("headroom", msg)
+
 
 if __name__ == "__main__":
     unittest.main()
