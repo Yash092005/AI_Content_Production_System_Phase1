@@ -5,6 +5,7 @@ import time
 
 from app.ai import budget
 from app.ai.base import ApiError, OutputTruncated, post_json
+from app.ai.fallback import EmptyResponseError
 from app.ai.health import limit_unit, classify, parse_wait
 from app.ai.quota import GROUPS
 from app.config import runtime
@@ -163,8 +164,11 @@ class NvidiaClient:
                 before_attempt=lambda: _pace_nvidia(gap),
             )
 
-            choice = data["choices"][0]
-            text = choice["message"].get("content")
+            try:
+                choice = data["choices"][0]
+                text = choice["message"].get("content")
+            except (KeyError, IndexError, TypeError, AttributeError) as e:
+                raise EmptyResponseError("NVIDIA returned a malformed response structure") from e
             truncated = choice.get("finish_reason") == "length"
 
         except Exception as e:

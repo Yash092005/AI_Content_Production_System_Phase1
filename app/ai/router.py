@@ -229,8 +229,12 @@ class Router:
                     shortfalls.clear()
                     continue
                 break
-        raise ProvidersUnavailable(stage, reasons or self._shortfall_reasons(
-            shortfalls), self._retry_after(stage))
+        all_reasons = list(reasons)
+        if shortfalls:
+            all_reasons.extend(r for r in self._shortfall_reasons(shortfalls) if r not in all_reasons)
+        elif not all_reasons:
+            all_reasons = self._shortfall_reasons(shortfalls)
+        raise ProvidersUnavailable(stage, all_reasons, self._retry_after(stage))
 
     def _eligible(self, stage, system, text, words, pol, shortfalls, groq_system=None, allow_probe=True,
                   allow_degraded=False, failed=()):

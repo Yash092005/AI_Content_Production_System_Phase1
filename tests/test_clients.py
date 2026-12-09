@@ -466,6 +466,20 @@ class NvidiaCalls(unittest.TestCase):
         self.assertEqual(out, "ok")
         self.assertEqual(seen_timeouts, [45.0])
 
+    def test_malformed_response_raises_empty_response_error_across_clients(self):
+        from app.ai.fallback import EmptyResponseError
+        with mock.patch("app.ai.gemini_client.post_json", return_value={"unexpected": 1}), \
+             mock.patch.dict(os.environ, {"GEMINI_MIN_INTERVAL": "0"}):
+            with self.assertRaises(EmptyResponseError):
+                GeminiClient(api_key="AIzaFakeKey1234567890").generate("hi", stage="qa", planned=True)
+        with mock.patch("app.ai.groq_client.post_json", return_value={"unexpected": 1}):
+            with self.assertRaises(EmptyResponseError):
+                GroqClient(api_key="gsk_fake123456").generate("hi", stage="qa", planned=True)
+        with mock.patch("app.ai.nvidia_client.post_json", return_value={"unexpected": 1}), \
+             mock.patch.dict(os.environ, {"NVIDIA_MIN_INTERVAL": "0"}):
+            with self.assertRaises(EmptyResponseError):
+                NvidiaClient(api_key="nvapi-fake").generate("hi", stage="qa", planned=True)
+
 
 if __name__ == "__main__":
     unittest.main()
