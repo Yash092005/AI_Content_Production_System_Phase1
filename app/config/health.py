@@ -38,7 +38,7 @@ def provider_health(cfg, env=None):
         {
             "provider": "NVIDIA",
             "key": n,
-            "model": p.get("nvidia_model") or "mistralai/mistral-large-4-1t-a52b",
+            "model": p.get("nvidia_model") or "nvidia/nemotron-3.5-lightning-30b-a3b",
             "fallback_model": "-",
             "used": mode in ("auto", "live", "nvidia_only") and n,
         },
