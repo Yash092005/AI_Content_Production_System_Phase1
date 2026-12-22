@@ -16,6 +16,13 @@ _PACE_LOCK = threading.Lock()
 _next_allowed = [0.0]
 
 
+def _normalize_model(model):
+    model = str(model or "").strip()
+    while model.lower().startswith("nvidia/nvidia/"):
+        model = model[len("nvidia/"):]
+    return model
+
+
 def _pace_nvidia(gap, now_fn=time.monotonic, sleep_fn=time.sleep):
     """Reserve the next send slot under a lock so concurrent requests cannot bypass the interval."""
     if gap <= 0:
@@ -39,11 +46,11 @@ class NvidiaClient:
     def __init__(self, api_key=None):
         self.api_key = api_key if api_key is not None else os.getenv(
             "NVIDIA_API_KEY")
-        self.model = runtime.get(
+        self.model = _normalize_model(runtime.get(
             "provider.nvidia_model",
             "NVIDIA_MODEL",
             "nvidia/nemotron-3.5-lightning-30b-a3b",
-        )
+        ))
         self.retries = 4
 
     @property
@@ -105,7 +112,7 @@ class NvidiaClient:
         if not self.available():
             raise RuntimeError("NVIDIA_API_KEY not set")
 
-        model = opts.get("model") or self.model_for(stage)
+        model = _normalize_model(opts.get("model") or self.model_for(stage))
         cap = opts.get("max_tokens")
 
         messages = (
