@@ -42,7 +42,7 @@ class NvidiaClient:
         self.model = runtime.get(
             "provider.nvidia_model",
             "NVIDIA_MODEL",
-            "mistralai/mistral-large-4-1t-a52b",
+            "nvidia/nemotron-3.5-lightning-30b-a3b",
         )
         self.retries = 4
 
@@ -118,7 +118,8 @@ class NvidiaClient:
 
         if not opts.get("planned"):
             self._throttle(model, est, stage=stage)
-        gap = float(runtime.get("provider.nvidia_min_interval", "NVIDIA_MIN_INTERVAL", 2.0) or 0.0)
+        gap = float(runtime.get("provider.nvidia_min_interval",
+                    "NVIDIA_MIN_INTERVAL", 2.0) or 0.0)
 
         payload = {
             "model": model,
@@ -152,7 +153,8 @@ class NvidiaClient:
 
         t0, meta = time.time(), {}
 
-        timeout = float(runtime.get("provider.nvidia_timeout", "NVIDIA_TIMEOUT", 120.0) or 120.0)
+        timeout = float(runtime.get("provider.nvidia_timeout",
+                        "NVIDIA_TIMEOUT", 120.0) or 120.0)
         try:
             data = post_json(
                 URL,
@@ -168,7 +170,8 @@ class NvidiaClient:
                 choice = data["choices"][0]
                 text = choice["message"].get("content")
             except (KeyError, IndexError, TypeError, AttributeError) as e:
-                raise EmptyResponseError("NVIDIA returned a malformed response structure") from e
+                raise EmptyResponseError(
+                    "NVIDIA returned a malformed response structure") from e
             truncated = choice.get("finish_reason") == "length"
 
         except Exception as e:

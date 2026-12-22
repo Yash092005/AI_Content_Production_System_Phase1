@@ -106,7 +106,7 @@ def default_config():
             "groq_reasoning_effort": "low",
             "groq_tpm": 8000,
             "groq_revision_tpm": 6500,
-            "nvidia_model": "mistralai/mistral-large-4-1t-a52b",
+            "nvidia_model": "nvidia/nemotron-3.5-lightning-30b-a3b",
             "nvidia_tpm": 0,
             "nvidia_revision_tpm": 0,
             "nvidia_min_interval": 2.0,
